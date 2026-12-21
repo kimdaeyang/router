@@ -330,15 +330,27 @@ impl RouterApp {
             });
         });
 
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
+        let footer_h = 18.0;
         let avail = ui.available_size();
-        let btn_size = Vec2::new((avail.x - 24.0).max(210.0), (avail.y - 22.0).max(104.0));
+        let btn_size = Vec2::new(
+            (avail.x - 24.0).max(210.0),
+            (avail.y - footer_h - 16.0).max(96.0),
+        );
 
-        ui.centered_and_justified(|ui| {
+        ui.vertical_centered(|ui| {
             if hero_toggle_button(ctx, ui, active, elapsed, btn_size).clicked() {
                 self.toggle_broadcast();
             }
+        });
+
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("v{CURRENT_VERSION}"))
+                    .size(10.5)
+                    .color(Color32::from_rgb(90, 102, 122)),
+            );
         });
     }
 
