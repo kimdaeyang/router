@@ -1,4 +1,4 @@
-//! Windows WASAPI 4-stream real-time audio engine with lock-free SPSC ring buffers,
+//! Windows WASAPI real-time audio engine with lock-free SPSC ring buffers,
 //! MMCSS "Pro Audio" thread priority, adaptive clock-drift compensation, and
 //! IMMNotificationClient hotplug monitoring + automatic retry.
 
@@ -11,13 +11,15 @@ use std::sync::{mpsc, Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Summary of the 4 active endpoints when the engine is running.
+/// Summary of the active endpoints when the engine is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveEndpoints {
     pub virtual_capture: AudioDeviceInfo,
     pub virtual_render: AudioDeviceInfo,
     pub scarlett_capture: AudioDeviceInfo,
     pub scarlett_render: AudioDeviceInfo,
+    pub writer_capture: Option<AudioDeviceInfo>,
+    pub writer_render: Option<AudioDeviceInfo>,
 }
 
 /// High-level runtime status reported to the UI thread (non-RT).
@@ -25,7 +27,7 @@ pub struct ActiveEndpoints {
 pub enum EngineStatus {
     Stopped,
     Starting,
-    Running(ActiveEndpoints),
+    Running(Arc<ActiveEndpoints>),
     Error {
         error: EngineError,
         auto_retry: bool,
@@ -125,24 +127,21 @@ impl Drop for SupervisorHandle {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use crate::devices::win::{
-        create_enumerator, detect_sample_format, resolve_device, ComGuard,
-    };
+    use crate::devices::win::{create_enumerator, detect_sample_format, resolve_device, ComGuard};
     use crate::devices::{validate_device_format, WasapiSampleFormat};
     use crate::graph::{
-        downmix_interleaved_to_mono, extract_scarlett_inputs, DriftCompensatingResampler,
-        KakaoInRouter, ScarlettOutRouter,
+        downmix_interleaved_to_mono, DriftCompensatingResampler, DualChannelRamp, KakaoInRouter,
+        ScarlettOutRouter,
     };
     use rtrb::{Consumer, Producer, RingBuffer};
     use windows::core::{implement, w, PCWSTR};
-    use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::Media::Audio::{
-        IAudioCaptureClient, IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
-        IMMNotificationClient, IMMNotificationClient_Impl, AUDCLNT_BUFFERFLAGS_SILENT,
-        AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, EDataFlow, ERole,
+        EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IAudioRenderClient, IMMDevice,
+        IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE,
     };
     use windows::Win32::System::Com::{CoTaskMemFree, CLSCTX_ALL};
     use windows::Win32::System::Threading::{
@@ -273,9 +272,9 @@ mod platform {
         }
     }
 
-    /// Running 4-stream session owned exclusively by the supervisor thread.
+    /// Running WASAPI session owned exclusively by the supervisor thread.
     pub struct RunningSession {
-        pub endpoints: ActiveEndpoints,
+        pub endpoints: Arc<ActiveEndpoints>,
         fault: Arc<RtFaultState>,
         threads: Vec<JoinHandle<()>>,
     }
@@ -335,19 +334,26 @@ mod platform {
                     context: format!("GetMixFormat 실패 ({}): {e}", info.name),
                 })?;
 
-            let fmt = &*fmt_ptr;
-            let channels = fmt.nChannels as usize;
-            let actual_sr = fmt.nSamplesPerSec;
+            let channels = (*fmt_ptr).nChannels as usize;
+            let actual_sr = (*fmt_ptr).nSamplesPerSec;
             let sample_format_res = detect_sample_format(fmt_ptr, role, &info.name);
-
+            let mut flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
             if actual_sr != config.sample_rate {
-                CoTaskMemFree(Some(fmt_ptr as *const _));
-                return Err(EngineError::SampleRateMismatch {
-                    role,
-                    device_name: info.name.clone(),
-                    expected: config.sample_rate,
-                    actual: actual_sr,
-                });
+                if matches!(role, DeviceRole::WriterCapture | DeviceRole::WriterRender) {
+                    (*fmt_ptr).nSamplesPerSec = config.sample_rate;
+                    (*fmt_ptr).nAvgBytesPerSec =
+                        config.sample_rate * u32::from((*fmt_ptr).nBlockAlign);
+                    flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                } else {
+                    CoTaskMemFree(Some(fmt_ptr as *const _));
+                    return Err(EngineError::SampleRateMismatch {
+                        role,
+                        device_name: info.name.clone(),
+                        expected: config.sample_rate,
+                        actual: actual_sr,
+                    });
+                }
             }
 
             let sample_format = match sample_format_res {
@@ -364,7 +370,7 @@ mod platform {
 
             let init_res = client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                flags,
                 hns_duration,
                 0,
                 fmt_ptr,
@@ -535,7 +541,7 @@ mod platform {
             .expect("failed to spawn WASAPI RT thread")
     }
 
-    /// Resolves, validates, and starts all 4 WASAPI streams cleanly.
+    /// Resolves and validates all endpoints before starting the real-time session.
     pub fn start_session(
         enumerator: &IMMDeviceEnumerator,
         config: &AudioConfig,
@@ -545,145 +551,283 @@ mod platform {
         config
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-
-        // Resolve & validate all 4 endpoints before spawning any RT thread.
-        let (_, virtual_capture) =
-            resolve_device(enumerator, &config.devices.virtual_capture, DeviceRole::VirtualCapture)?;
-        validate_device_format(
-            &virtual_capture,
-            DeviceRole::VirtualCapture,
-            config.sample_rate,
-            1,
-        )?;
-
-        let (_, virtual_render) =
-            resolve_device(enumerator, &config.devices.virtual_render, DeviceRole::VirtualRender)?;
-        validate_device_format(
-            &virtual_render,
-            DeviceRole::VirtualRender,
-            config.sample_rate,
-            1,
-        )?;
-
-        let (_, scarlett_capture) = resolve_device(
-            enumerator,
-            &config.devices.scarlett_capture,
-            DeviceRole::ScarlettCapture,
-        )?;
-        validate_device_format(
-            &scarlett_capture,
-            DeviceRole::ScarlettCapture,
-            config.sample_rate,
-            config.channel_map.min_capture_channels(),
-        )?;
-
-        let (_, scarlett_render) = resolve_device(
-            enumerator,
-            &config.devices.scarlett_render,
-            DeviceRole::ScarlettRender,
-        )?;
-        validate_device_format(
-            &scarlett_render,
-            DeviceRole::ScarlettRender,
-            config.sample_rate,
-            config.channel_map.min_render_channels(),
-        )?;
-
-        let endpoints = ActiveEndpoints {
-            virtual_capture: virtual_capture.clone(),
-            virtual_render: virtual_render.clone(),
-            scarlett_capture: scarlett_capture.clone(),
-            scarlett_render: scarlett_render.clone(),
+        let split = config.writer_devices.is_some();
+        let map = config.channel_map;
+        let resolve = |selector: &crate::config::DeviceMatch, role, min_channels| {
+            let (_, info) = resolve_device(enumerator, selector, role)?;
+            let sample_rate = match role {
+                DeviceRole::WriterCapture | DeviceRole::WriterRender => info.mix_sample_rate,
+                _ => config.sample_rate,
+            };
+            validate_device_format(&info, role, sample_rate, min_channels)?;
+            Ok::<_, EngineError>(info)
         };
 
-        // SPSC ring buffers: 16x buffer_frames capacity (~160ms max), target fill ~2.5x (~25ms).
+        use DeviceRole::{
+            ScarlettCapture, ScarlettRender, VirtualCapture, VirtualRender, WriterCapture,
+            WriterRender,
+        };
+        let mut endpoints = ActiveEndpoints {
+            virtual_capture: resolve(&config.devices.virtual_capture, VirtualCapture, 1)?,
+            virtual_render: resolve(&config.devices.virtual_render, VirtualRender, 1)?,
+            scarlett_capture: resolve(
+                &config.devices.scarlett_capture,
+                ScarlettCapture,
+                if split {
+                    map.mixer_in_ch.saturating_add(1)
+                } else {
+                    map.min_capture_channels()
+                },
+            )?,
+            scarlett_render: resolve(
+                &config.devices.scarlett_render,
+                ScarlettRender,
+                if split {
+                    map.mixer_out_ch.saturating_add(1)
+                } else {
+                    map.min_render_channels()
+                },
+            )?,
+            writer_capture: None,
+            writer_render: None,
+        };
+        if let Some(writer) = &config.writer_devices {
+            let capture = resolve(&writer.capture, WriterCapture, 1)?;
+            let render = resolve(&writer.render, WriterRender, 1)?;
+            for (role, writer, mixer, cable) in [
+                (
+                    WriterCapture,
+                    &capture,
+                    &endpoints.scarlett_capture,
+                    &endpoints.virtual_capture,
+                ),
+                (
+                    WriterRender,
+                    &render,
+                    &endpoints.scarlett_render,
+                    &endpoints.virtual_render,
+                ),
+            ] {
+                if writer.id == mixer.id || writer.id == cable.id || mixer.id == cable.id {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "{role}: 작가, 방송 믹서, 가상 오디오에 각각 다른 장치를 선택하세요."
+                    )));
+                }
+            }
+            endpoints.writer_capture = Some(capture);
+            endpoints.writer_render = Some(render);
+        }
+
+        // Each independent hardware clock gets its own SPSC buffer and drift correction.
         let rb_cap = (config.buffer_frames as usize * 16).max(4096);
         let target_fill = (config.buffer_frames as usize * 5) / 2;
-
-        let (rb1_prod, rb1_cons) = RingBuffer::<[f32; 1]>::new(rb_cap);
-        let (rb2_prod, rb2_cons) = RingBuffer::<[f32; 2]>::new(rb_cap);
-
         let fault = Arc::new(RtFaultState::new());
-        let mut threads = Vec::with_capacity(4);
-        let mut init_rxs = Vec::with_capacity(4);
-
-        // 1. Virtual Capture (Kakao Out -> RB1)
-        {
+        let mut threads = Vec::with_capacity(6);
+        let mut init_rxs = Vec::with_capacity(6);
+        type StreamRunner = Box<dyn FnOnce(OpenedStream, Arc<RtFaultState>) + Send>;
+        let mut spawn = |name, device: &AudioDeviceInfo, role, runner: StreamRunner| {
             let (tx, rx) = mpsc::sync_channel(1);
             init_rxs.push(rx);
-            let tel = Arc::clone(&telemetry);
-            let cfg = config.clone();
             threads.push(spawn_stream_thread(
+                name,
+                device.id.clone(),
+                role,
+                config.clone(),
+                Arc::clone(&fault),
+                tx,
+                runner,
+            ));
+        };
+
+        let rate = config.sample_rate;
+        let ramp_samples = config.ramp_samples();
+        let mode = config.output_transition_mode;
+        let (output_tx, output_rx) = RingBuffer::<[f32; 1]>::new(rb_cap);
+        let output = ResampledInput::new(output_rx, target_fill, rate);
+        let inputs = if let (Some(writer_capture), Some(writer_render)) =
+            (&endpoints.writer_capture, &endpoints.writer_render)
+        {
+            let (writer_out_tx, writer_out_rx) = RingBuffer::<[f32; 1]>::new(rb_cap);
+            let (writer_in_tx, writer_in_rx) = RingBuffer::<[f32; 1]>::new(rb_cap);
+            let (mixer_in_tx, mixer_in_rx) = RingBuffer::<[f32; 1]>::new(rb_cap);
+            let writer_out = ResampledInput::new(writer_out_rx, target_fill, rate);
+
+            let tel = Arc::clone(&telemetry);
+            let route = Arc::clone(&route_target);
+            spawn(
                 "rt-virtual-capture",
-                virtual_capture.id,
-                DeviceRole::VirtualCapture,
-                cfg,
-                Arc::clone(&fault),
-                tx,
-                move |stream, fault| run_virtual_capture(stream, rb1_prod, tel, fault),
-            ));
-        }
+                &endpoints.virtual_capture,
+                VirtualCapture,
+                Box::new(move |stream, fault| {
+                    let initial = RouteTarget::from_u8(route.load(Ordering::Relaxed));
+                    let mut ramp = DualChannelRamp::new(initial, ramp_samples, mode);
+                    let mut writer_out_tx = writer_out_tx;
+                    let mut mixer_out_tx = output_tx;
+                    let mut mono = vec![0.0; stream.scratch_frames()];
+                    run_capture(stream, VirtualCapture, &fault, |samples, channels| {
+                        let frames = downmix_interleaved_to_mono(samples, channels, &mut mono);
+                        ramp.set_target(RouteTarget::from_u8(route.load(Ordering::Relaxed)));
+                        let mut overflow = false;
+                        let mut peak = 0.0_f32;
+                        for &sample in &mono[..frames] {
+                            let (writer, mixer) = ramp.next_sample();
+                            overflow |= writer_out_tx.push([sample * writer]).is_err();
+                            overflow |= mixer_out_tx.push([sample * mixer]).is_err();
+                            peak = peak.max(sample.abs());
+                        }
+                        tel.record_scarlett_out_peaks(peak, 0.0, 0.0);
+                        if overflow {
+                            tel.inc_kakao_to_scarlett_overrun();
+                        }
+                    });
+                }),
+            );
 
-        // 2. Scarlett Render (RB1 -> Scarlett 2i2 Out 1/2)
-        {
-            let (tx, rx) = mpsc::sync_channel(1);
-            init_rxs.push(rx);
             let tel = Arc::clone(&telemetry);
-            let rt = Arc::clone(&route_target);
-            let cfg = config.clone();
-            threads.push(spawn_stream_thread(
+            spawn(
+                "rt-writer-render",
+                writer_render,
+                WriterRender,
+                Box::new(move |stream, fault| {
+                    // Duplicate mono voice to both ears on stereo headsets.
+                    run_physical_render(stream, WriterRender, writer_out, None, &tel, &fault);
+                }),
+            );
+            let tel = Arc::clone(&telemetry);
+            spawn(
                 "rt-scarlett-render",
-                scarlett_render.id,
-                DeviceRole::ScarlettRender,
-                cfg.clone(),
-                Arc::clone(&fault),
-                tx,
-                move |stream, fault| {
-                    run_scarlett_render(stream, rb1_cons, target_fill, cfg, rt, tel, fault)
-                },
-            ));
-        }
-
-        // 3. Scarlett Capture (Scarlett 2i2 In 1/2 -> RB2)
-        {
-            let (tx, rx) = mpsc::sync_channel(1);
-            init_rxs.push(rx);
+                &endpoints.scarlett_render,
+                ScarlettRender,
+                Box::new(move |stream, fault| {
+                    run_physical_render(
+                        stream,
+                        ScarlettRender,
+                        output,
+                        Some(map.mixer_out_ch),
+                        &tel,
+                        &fault,
+                    );
+                }),
+            );
             let tel = Arc::clone(&telemetry);
-            let cfg = config.clone();
-            threads.push(spawn_stream_thread(
+            spawn(
+                "rt-writer-capture",
+                writer_capture,
+                WriterCapture,
+                Box::new(move |stream, fault| {
+                    capture_channels(stream, WriterCapture, [0], writer_in_tx, &tel, &fault);
+                }),
+            );
+            let tel = Arc::clone(&telemetry);
+            spawn(
                 "rt-scarlett-capture",
-                scarlett_capture.id,
-                DeviceRole::ScarlettCapture,
-                cfg.clone(),
-                Arc::clone(&fault),
-                tx,
-                move |stream, fault| {
-                    run_scarlett_capture(stream, rb2_prod, cfg.channel_map, tel, fault)
-                },
-            ));
-        }
-
-        // 4. Virtual Render (RB2 -> Kakao In)
-        {
-            let (tx, rx) = mpsc::sync_channel(1);
-            init_rxs.push(rx);
+                &endpoints.scarlett_capture,
+                ScarlettCapture,
+                Box::new(move |stream, fault| {
+                    capture_channels(
+                        stream,
+                        ScarlettCapture,
+                        [map.mixer_in_ch],
+                        mixer_in_tx,
+                        &tel,
+                        &fault,
+                    );
+                }),
+            );
+            TalkInputs::Split {
+                writer: ResampledInput::new(writer_in_rx, target_fill, rate),
+                mixer: ResampledInput::new(mixer_in_rx, target_fill, rate),
+            }
+        } else {
+            let (input_tx, input_rx) = RingBuffer::<[f32; 2]>::new(rb_cap);
             let tel = Arc::clone(&telemetry);
-            let rt = Arc::clone(&route_target);
-            let cfg = config.clone();
-            threads.push(spawn_stream_thread(
-                "rt-virtual-render",
-                virtual_render.id,
-                DeviceRole::VirtualRender,
-                cfg.clone(),
-                Arc::clone(&fault),
-                tx,
-                move |stream, fault| {
-                    run_virtual_render(stream, rb2_cons, target_fill, cfg, rt, tel, fault)
-                },
-            ));
-        }
+            spawn(
+                "rt-virtual-capture",
+                &endpoints.virtual_capture,
+                VirtualCapture,
+                Box::new(move |stream, fault| {
+                    let mut output_tx = output_tx;
+                    let mut mono = vec![0.0; stream.scratch_frames()];
+                    run_capture(stream, VirtualCapture, &fault, |samples, channels| {
+                        let frames = downmix_interleaved_to_mono(samples, channels, &mut mono);
+                        let mut overflow = false;
+                        for &sample in &mono[..frames] {
+                            overflow |= output_tx.push([sample]).is_err();
+                        }
+                        if overflow {
+                            tel.inc_kakao_to_scarlett_overrun();
+                        }
+                    });
+                }),
+            );
+            let tel = Arc::clone(&telemetry);
+            let route = Arc::clone(&route_target);
+            spawn(
+                "rt-scarlett-render",
+                &endpoints.scarlett_render,
+                ScarlettRender,
+                Box::new(move |stream, fault| {
+                    let mut output = output;
+                    let max_frames = stream.scratch_frames();
+                    let mut pulled = vec![[0.0]; max_frames];
+                    let mut mono = vec![0.0; max_frames];
+                    let initial = RouteTarget::from_u8(route.load(Ordering::Relaxed));
+                    let mut router = ScarlettOutRouter::new(initial, ramp_samples, mode, map);
+                    run_render(stream, ScarlettRender, &fault, |samples, channels| {
+                        let frames = samples.len() / channels;
+                        tel.set_rb_kakao_to_scarlett_fill(output.consumer.slots() as u32);
+                        if output.pull(&mut pulled[..frames]) {
+                            tel.inc_kakao_to_scarlett_underrun();
+                        }
+                        for (dest, [sample]) in mono.iter_mut().zip(&pulled[..frames]) {
+                            *dest = *sample;
+                        }
+                        router.set_target(RouteTarget::from_u8(route.load(Ordering::Relaxed)));
+                        let peaks = router.process(&mono[..frames], samples, channels);
+                        tel.record_scarlett_out_peaks(
+                            peaks.kakao_out,
+                            peaks.scarlett_out_ch1,
+                            peaks.scarlett_out_ch2,
+                        );
+                    });
+                }),
+            );
+            let tel = Arc::clone(&telemetry);
+            spawn(
+                "rt-scarlett-capture",
+                &endpoints.scarlett_capture,
+                ScarlettCapture,
+                Box::new(move |stream, fault| {
+                    capture_channels(
+                        stream,
+                        ScarlettCapture,
+                        [map.writer_in_ch, map.mixer_in_ch],
+                        input_tx,
+                        &tel,
+                        &fault,
+                    );
+                }),
+            );
+            TalkInputs::Shared(ResampledInput::new(input_rx, target_fill, rate))
+        };
 
-        // Verify all 4 streams initialized cleanly; if any failed, tear all down.
+        spawn(
+            "rt-virtual-render",
+            &endpoints.virtual_render,
+            VirtualRender,
+            Box::new(move |stream, fault| {
+                run_virtual_render(
+                    stream,
+                    inputs,
+                    ramp_samples,
+                    route_target,
+                    &telemetry,
+                    &fault,
+                );
+            }),
+        );
+
+        // Tear down all streams if any endpoint failed to initialize.
         let mut first_err: Option<EngineError> = None;
         for rx in init_rxs {
             match rx.recv_timeout(Duration::from_secs(3)) {
@@ -712,7 +856,7 @@ mod platform {
         }
 
         Ok(RunningSession {
-            endpoints,
+            endpoints: Arc::new(endpoints),
             fault,
             threads,
         })
@@ -720,27 +864,26 @@ mod platform {
 
     // ---- Real-Time Stream Loops (ZERO allocations, ZERO locks, ZERO logging inside loop) ----
 
-    fn run_virtual_capture(
+    fn run_capture(
         stream: OpenedStream,
-        mut prod: Producer<[f32; 1]>,
-        telemetry: Arc<TelemetryAtomics>,
-        fault: Arc<RtFaultState>,
+        role: DeviceRole,
+        fault: &RtFaultState,
+        mut process: impl FnMut(&[f32], usize),
     ) {
         let capture: IAudioCaptureClient = match unsafe { stream.client.GetService() } {
             Ok(c) => c,
             Err(e) => {
-                fault.record_fault(DeviceRole::VirtualCapture, e.code().0);
+                fault.record_fault(role, e.code().0);
                 return;
             }
         };
 
         // Pre-allocate all scratch buffers BEFORE entering the RT loop.
-        let max_frames = (stream.buffer_frame_count as usize).max(2048);
+        let max_frames = stream.scratch_frames();
         let mut interleaved = vec![0.0_f32; max_frames * stream.channels];
-        let mut mono = vec![0.0_f32; max_frames];
 
         if let Err(e) = unsafe { stream.client.Start() } {
-            fault.record_fault(DeviceRole::VirtualCapture, e.code().0);
+            fault.record_fault(role, e.code().0);
             return;
         }
 
@@ -750,7 +893,7 @@ mod platform {
                 continue;
             }
             if wait != WAIT_OBJECT_0 {
-                fault.record_fault(DeviceRole::VirtualCapture, -1);
+                fault.record_fault(role, -1);
                 break;
             }
 
@@ -758,7 +901,7 @@ mod platform {
                 let packet_frames = match unsafe { capture.GetNextPacketSize() } {
                     Ok(n) => n,
                     Err(e) => {
-                        fault.record_fault(DeviceRole::VirtualCapture, e.code().0);
+                        fault.record_fault(role, e.code().0);
                         break;
                     }
                 };
@@ -772,13 +915,13 @@ mod platform {
                 if let Err(e) = unsafe {
                     capture.GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
                 } {
-                    fault.record_fault(DeviceRole::VirtualCapture, e.code().0);
+                    fault.record_fault(role, e.code().0);
                     break;
                 }
 
                 let n = (num_frames as usize).min(max_frames);
                 if (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null() {
-                    mono[..n].fill(0.0);
+                    interleaved[..n * stream.channels].fill(0.0);
                 } else {
                     unsafe {
                         decode_capture_samples(
@@ -789,65 +932,37 @@ mod platform {
                             &mut interleaved,
                         );
                     }
-                    downmix_interleaved_to_mono(
-                        &interleaved[..n * stream.channels],
-                        stream.channels,
-                        &mut mono[..n],
-                    );
                 }
 
                 if let Err(e) = unsafe { capture.ReleaseBuffer(num_frames) } {
-                    fault.record_fault(DeviceRole::VirtualCapture, e.code().0);
+                    fault.record_fault(role, e.code().0);
                     break;
                 }
 
-                let mut overflowed = false;
-                for &sample in &mono[..n] {
-                    if prod.push([sample]).is_err() {
-                        overflowed = true;
-                    }
-                }
-                if overflowed {
-                    telemetry.inc_kakao_to_scarlett_overrun();
-                }
+                process(&interleaved[..n * stream.channels], stream.channels);
             }
         }
 
         let _ = unsafe { stream.client.Stop() };
     }
 
-    fn run_scarlett_render(
+    fn run_render(
         stream: OpenedStream,
-        mut cons: Consumer<[f32; 1]>,
-        target_fill: usize,
-        config: AudioConfig,
-        route_target: Arc<AtomicU8>,
-        telemetry: Arc<TelemetryAtomics>,
-        fault: Arc<RtFaultState>,
+        role: DeviceRole,
+        fault: &RtFaultState,
+        mut process: impl FnMut(&mut [f32], usize),
     ) {
         let render: IAudioRenderClient = match unsafe { stream.client.GetService() } {
             Ok(r) => r,
             Err(e) => {
-                fault.record_fault(DeviceRole::ScarlettRender, e.code().0);
+                fault.record_fault(role, e.code().0);
                 return;
             }
         };
 
-        let max_frames = (stream.buffer_frame_count as usize).max(2048);
-        let mut pulled = vec![[0.0_f32; 1]; max_frames];
-        let mut mono = vec![0.0_f32; max_frames];
+        let max_frames = stream.scratch_frames();
         let mut out_interleaved = vec![0.0_f32; max_frames * stream.channels];
 
-        let initial_target = RouteTarget::from_u8(route_target.load(Ordering::Relaxed));
-        let mut router = ScarlettOutRouter::new(
-            initial_target,
-            config.ramp_samples(),
-            config.output_transition_mode,
-            config.channel_map,
-        );
-        let mut resampler = DriftCompensatingResampler::<1>::new(target_fill, config.sample_rate);
-
-        // Pre-fill WASAPI buffer with silence before Start() (WASAPI best practice).
         unsafe {
             if let Ok(ptr) = render.GetBuffer(stream.buffer_frame_count) {
                 std::ptr::write_bytes(
@@ -865,7 +980,7 @@ mod platform {
         }
 
         if let Err(e) = unsafe { stream.client.Start() } {
-            fault.record_fault(DeviceRole::ScarlettRender, e.code().0);
+            fault.record_fault(role, e.code().0);
             return;
         }
 
@@ -875,14 +990,14 @@ mod platform {
                 continue;
             }
             if wait != WAIT_OBJECT_0 {
-                fault.record_fault(DeviceRole::ScarlettRender, -1);
+                fault.record_fault(role, -1);
                 break;
             }
 
             let padding = match unsafe { stream.client.GetCurrentPadding() } {
                 Ok(p) => p,
                 Err(e) => {
-                    fault.record_fault(DeviceRole::ScarlettRender, e.code().0);
+                    fault.record_fault(role, e.code().0);
                     break;
                 }
             };
@@ -892,30 +1007,7 @@ mod platform {
             }
 
             let n = (frames_to_write as usize).min(max_frames);
-            let avail = cons.slots();
-            telemetry.set_rb_kakao_to_scarlett_fill(avail as u32);
-
-            let stats = resampler.pull_block(&mut pulled[..n], avail, || cons.pop().ok());
-            if stats.underrun_occurred {
-                telemetry.inc_kakao_to_scarlett_underrun();
-            }
-
-            for i in 0..n {
-                mono[i] = pulled[i][0];
-            }
-
-            let target = RouteTarget::from_u8(route_target.load(Ordering::Relaxed));
-            router.set_target(target);
-            let peaks = router.process(
-                &mono[..n],
-                &mut out_interleaved[..n * stream.channels],
-                stream.channels,
-            );
-            telemetry.record_scarlett_out_peaks(
-                peaks.kakao_out,
-                peaks.scarlett_out_ch1,
-                peaks.scarlett_out_ch2,
-            );
+            process(&mut out_interleaved[..n * stream.channels], stream.channels);
 
             match unsafe { render.GetBuffer(n as u32) } {
                 Ok(dst_ptr) => {
@@ -929,12 +1021,12 @@ mod platform {
                         );
                     }
                     if let Err(e) = unsafe { render.ReleaseBuffer(n as u32, 0) } {
-                        fault.record_fault(DeviceRole::ScarlettRender, e.code().0);
+                        fault.record_fault(role, e.code().0);
                         break;
                     }
                 }
                 Err(e) => {
-                    fault.record_fault(DeviceRole::ScarlettRender, e.code().0);
+                    fault.record_fault(role, e.code().0);
                     break;
                 }
             }
@@ -943,214 +1035,194 @@ mod platform {
         let _ = unsafe { stream.client.Stop() };
     }
 
-    fn run_scarlett_capture(
+    impl OpenedStream {
+        fn scratch_frames(&self) -> usize {
+            (self.buffer_frame_count as usize).max(2048)
+        }
+    }
+
+    fn capture_channels<const N: usize>(
         stream: OpenedStream,
-        mut prod: Producer<[f32; 2]>,
-        channel_map: crate::config::ScarlettChannelMap,
-        telemetry: Arc<TelemetryAtomics>,
-        fault: Arc<RtFaultState>,
+        role: DeviceRole,
+        channel_indices: [usize; N],
+        mut producer: Producer<[f32; N]>,
+        telemetry: &TelemetryAtomics,
+        fault: &RtFaultState,
     ) {
-        let capture: IAudioCaptureClient = match unsafe { stream.client.GetService() } {
-            Ok(c) => c,
-            Err(e) => {
-                fault.record_fault(DeviceRole::ScarlettCapture, e.code().0);
-                return;
+        run_capture(stream, role, fault, |samples, channels| {
+            let mut overflow = false;
+            for frame in samples.chunks_exact(channels) {
+                let mapped = channel_indices.map(|ch| frame.get(ch).copied().unwrap_or(0.0));
+                overflow |= producer.push(mapped).is_err();
             }
-        };
-
-        let max_frames = (stream.buffer_frame_count as usize).max(2048);
-        let mut interleaved = vec![0.0_f32; max_frames * stream.channels];
-        let mut pairs = vec![[0.0_f32; 2]; max_frames];
-
-        if let Err(e) = unsafe { stream.client.Start() } {
-            fault.record_fault(DeviceRole::ScarlettCapture, e.code().0);
-            return;
-        }
-
-        while !fault.should_stop() {
-            let wait = unsafe { WaitForSingleObject(stream.event.0, 100) };
-            if wait == WAIT_TIMEOUT {
-                continue;
+            if overflow {
+                telemetry.inc_scarlett_to_kakao_overrun();
             }
-            if wait != WAIT_OBJECT_0 {
-                fault.record_fault(DeviceRole::ScarlettCapture, -1);
-                break;
-            }
+        });
+    }
 
-            loop {
-                let packet_frames = match unsafe { capture.GetNextPacketSize() } {
-                    Ok(n) => n,
-                    Err(e) => {
-                        fault.record_fault(DeviceRole::ScarlettCapture, e.code().0);
-                        break;
-                    }
-                };
-                if packet_frames == 0 {
-                    break;
-                }
+    struct ResampledInput<const N: usize> {
+        consumer: Consumer<[f32; N]>,
+        resampler: DriftCompensatingResampler<N>,
+    }
 
-                let mut data_ptr: *mut u8 = std::ptr::null_mut();
-                let mut num_frames = 0u32;
-                let mut flags = 0u32;
-                if let Err(e) = unsafe {
-                    capture.GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
-                } {
-                    fault.record_fault(DeviceRole::ScarlettCapture, e.code().0);
-                    break;
-                }
-
-                let n = (num_frames as usize).min(max_frames);
-                if (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null() {
-                    pairs[..n].fill([0.0, 0.0]);
-                } else {
-                    unsafe {
-                        decode_capture_samples(
-                            data_ptr,
-                            n,
-                            stream.channels,
-                            stream.sample_format,
-                            &mut interleaved,
-                        );
-                    }
-                    extract_scarlett_inputs(
-                        &interleaved[..n * stream.channels],
-                        stream.channels,
-                        channel_map,
-                        &mut pairs[..n],
-                    );
-                }
-
-                if let Err(e) = unsafe { capture.ReleaseBuffer(num_frames) } {
-                    fault.record_fault(DeviceRole::ScarlettCapture, e.code().0);
-                    break;
-                }
-
-                let mut overflowed = false;
-                for &pair in &pairs[..n] {
-                    if prod.push(pair).is_err() {
-                        overflowed = true;
-                    }
-                }
-                if overflowed {
-                    telemetry.inc_scarlett_to_kakao_overrun();
-                }
+    impl<const N: usize> ResampledInput<N> {
+        fn new(consumer: Consumer<[f32; N]>, target_fill: usize, rate: u32) -> Self {
+            Self {
+                consumer,
+                resampler: DriftCompensatingResampler::new(target_fill, rate),
             }
         }
 
-        let _ = unsafe { stream.client.Stop() };
+        fn pull(&mut self, frames: &mut [[f32; N]]) -> bool {
+            let available = self.consumer.slots();
+            self.resampler
+                .pull_block(frames, available, || self.consumer.pop().ok())
+                .underrun_occurred
+        }
+    }
+
+    enum TalkInputs {
+        Shared(ResampledInput<2>),
+        Split {
+            writer: ResampledInput<1>,
+            mixer: ResampledInput<1>,
+        },
+    }
+
+    impl TalkInputs {
+        fn pull(
+            &mut self,
+            pairs: &mut [[f32; 2]],
+            writer_frames: &mut [[f32; 1]],
+            mixer_frames: &mut [[f32; 1]],
+        ) -> (usize, bool) {
+            match self {
+                Self::Shared(input) => (input.consumer.slots(), input.pull(pairs)),
+                Self::Split { writer, mixer } => {
+                    let available = writer.consumer.slots().min(mixer.consumer.slots());
+                    let writer_underrun = writer.pull(writer_frames);
+                    let mixer_underrun = mixer.pull(mixer_frames);
+                    for ((pair, &[mic]), &[return_sample]) in pairs
+                        .iter_mut()
+                        .zip(writer_frames.iter())
+                        .zip(mixer_frames.iter())
+                    {
+                        *pair = [mic, return_sample];
+                    }
+                    (available, writer_underrun || mixer_underrun)
+                }
+            }
+        }
     }
 
     fn run_virtual_render(
         stream: OpenedStream,
-        mut cons: Consumer<[f32; 2]>,
-        target_fill: usize,
-        config: AudioConfig,
+        mut inputs: TalkInputs,
+        ramp_samples: u32,
         route_target: Arc<AtomicU8>,
-        telemetry: Arc<TelemetryAtomics>,
-        fault: Arc<RtFaultState>,
+        telemetry: &TelemetryAtomics,
+        fault: &RtFaultState,
     ) {
-        let render: IAudioRenderClient = match unsafe { stream.client.GetService() } {
-            Ok(r) => r,
-            Err(e) => {
-                fault.record_fault(DeviceRole::VirtualRender, e.code().0);
-                return;
-            }
-        };
-
-        let max_frames = (stream.buffer_frame_count as usize).max(2048);
-        let mut pulled = vec![[0.0_f32; 2]; max_frames];
-        let mut out_interleaved = vec![0.0_f32; max_frames * stream.channels];
-
-        let initial_target = RouteTarget::from_u8(route_target.load(Ordering::Relaxed));
-        let mut router = KakaoInRouter::new(initial_target, config.ramp_samples());
-        let mut resampler = DriftCompensatingResampler::<2>::new(target_fill, config.sample_rate);
-
-        unsafe {
-            if let Ok(ptr) = render.GetBuffer(stream.buffer_frame_count) {
-                std::ptr::write_bytes(
-                    ptr,
-                    0,
-                    (stream.buffer_frame_count as usize)
-                        * stream.channels
-                        * match stream.sample_format {
-                            WasapiSampleFormat::I16 => 2,
-                            WasapiSampleFormat::F32 | WasapiSampleFormat::I32 => 4,
-                        },
+        let max_frames = stream.scratch_frames();
+        let mut pairs = vec![[0.0; 2]; max_frames];
+        let mut writer_frames = vec![[0.0]; max_frames];
+        let mut mixer_frames = vec![[0.0]; max_frames];
+        let initial = RouteTarget::from_u8(route_target.load(Ordering::Relaxed));
+        let mut router = KakaoInRouter::new(initial, ramp_samples);
+        run_render(
+            stream,
+            DeviceRole::VirtualRender,
+            fault,
+            |samples, channels| {
+                let frames = samples.len() / channels;
+                let (available, underrun) = inputs.pull(
+                    &mut pairs[..frames],
+                    &mut writer_frames[..frames],
+                    &mut mixer_frames[..frames],
                 );
-                let _ = render.ReleaseBuffer(stream.buffer_frame_count, 0);
-            }
-        }
-
-        if let Err(e) = unsafe { stream.client.Start() } {
-            fault.record_fault(DeviceRole::VirtualRender, e.code().0);
-            return;
-        }
-
-        while !fault.should_stop() {
-            let wait = unsafe { WaitForSingleObject(stream.event.0, 100) };
-            if wait == WAIT_TIMEOUT {
-                continue;
-            }
-            if wait != WAIT_OBJECT_0 {
-                fault.record_fault(DeviceRole::VirtualRender, -1);
-                break;
-            }
-
-            let padding = match unsafe { stream.client.GetCurrentPadding() } {
-                Ok(p) => p,
-                Err(e) => {
-                    fault.record_fault(DeviceRole::VirtualRender, e.code().0);
-                    break;
+                telemetry.set_rb_scarlett_to_kakao_fill(available as u32);
+                if underrun {
+                    telemetry.inc_scarlett_to_kakao_underrun();
                 }
+                router.set_target(RouteTarget::from_u8(route_target.load(Ordering::Relaxed)));
+                let peaks = router.process(&pairs[..frames], samples, channels);
+                telemetry.record_scarlett_in_peaks(peaks.scarlett_in_ch1, peaks.scarlett_in_ch2);
+                telemetry.record_kakao_in_peak(peaks.kakao_in);
+            },
+        );
+    }
+
+    fn run_physical_render(
+        stream: OpenedStream,
+        role: DeviceRole,
+        mut input: ResampledInput<1>,
+        channel: Option<usize>,
+        telemetry: &TelemetryAtomics,
+        fault: &RtFaultState,
+    ) {
+        let mut mono = vec![[0.0]; stream.scratch_frames()];
+        run_render(stream, role, fault, |samples, channels| {
+            let frames = samples.len() / channels;
+            if role == DeviceRole::ScarlettRender {
+                telemetry.set_rb_kakao_to_scarlett_fill(input.consumer.slots() as u32);
+            }
+            if input.pull(&mut mono[..frames]) {
+                telemetry.inc_kakao_to_scarlett_underrun();
+            }
+            let mut peak = 0.0_f32;
+            for (frame, &[sample]) in samples.chunks_exact_mut(channels).zip(&mono[..frames]) {
+                if let Some(ch) = channel {
+                    frame.fill(0.0);
+                    if let Some(dest) = frame.get_mut(ch) {
+                        *dest = sample;
+                    }
+                } else {
+                    frame.fill(sample);
+                }
+                peak = peak.max(sample.abs());
+            }
+            match role {
+                DeviceRole::WriterRender => telemetry.record_scarlett_out_peaks(0.0, peak, 0.0),
+                _ => telemetry.record_scarlett_out_peaks(0.0, 0.0, peak),
+            }
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn separate_capture_devices_follow_the_same_call_route() {
+            let (mut writer_tx, writer_rx) = RingBuffer::new(4096);
+            let (mut mixer_tx, mixer_rx) = RingBuffer::new(4096);
+            for _ in 0..3000 {
+                writer_tx.push([0.25]).unwrap();
+                mixer_tx.push([-0.5]).unwrap();
+            }
+            let mut inputs = TalkInputs::Split {
+                writer: ResampledInput::new(writer_rx, 1200, 48_000),
+                mixer: ResampledInput::new(mixer_rx, 1200, 48_000),
             };
-            let frames_to_write = stream.buffer_frame_count.saturating_sub(padding);
-            if frames_to_write == 0 {
-                continue;
-            }
+            let mut pairs = [[0.0; 2]; 480];
+            let mut writer = [[0.0]; 480];
+            let mut mixer = [[0.0]; 480];
+            let mut cable_b = [0.0; 480];
+            let mut router = KakaoInRouter::new(RouteTarget::WriterCh1, 4);
 
-            let n = (frames_to_write as usize).min(max_frames);
-            let avail = cons.slots();
-            telemetry.set_rb_scarlett_to_kakao_fill(avail as u32);
-
-            let stats = resampler.pull_block(&mut pulled[..n], avail, || cons.pop().ok());
-            if stats.underrun_occurred {
-                telemetry.inc_scarlett_to_kakao_underrun();
-            }
-
-            let target = RouteTarget::from_u8(route_target.load(Ordering::Relaxed));
-            router.set_target(target);
-            let peaks = router.process(
-                &pulled[..n],
-                &mut out_interleaved[..n * stream.channels],
-                stream.channels,
-            );
-            telemetry.record_scarlett_in_peaks(peaks.scarlett_in_ch1, peaks.scarlett_in_ch2);
-            telemetry.record_kakao_in_peak(peaks.kakao_in);
-
-            match unsafe { render.GetBuffer(n as u32) } {
-                Ok(dst_ptr) => {
-                    unsafe {
-                        encode_render_samples(
-                            &out_interleaved[..n * stream.channels],
-                            dst_ptr,
-                            n,
-                            stream.channels,
-                            stream.sample_format,
-                        );
-                    }
-                    if let Err(e) = unsafe { render.ReleaseBuffer(n as u32, 0) } {
-                        fault.record_fault(DeviceRole::VirtualRender, e.code().0);
-                        break;
-                    }
-                }
-                Err(e) => {
-                    fault.record_fault(DeviceRole::VirtualRender, e.code().0);
-                    break;
-                }
+            for (route, expected) in [
+                (RouteTarget::WriterCh1, 0.25),
+                (RouteTarget::MixerCh2, -0.5),
+                (RouteTarget::WriterCh1, 0.25),
+            ] {
+                let (_, underrun) = inputs.pull(&mut pairs, &mut writer, &mut mixer);
+                assert!(!underrun);
+                router.set_target(route);
+                router.process(&pairs, &mut cable_b, 1);
+                assert_eq!(cable_b[479], expected);
             }
         }
-
-        let _ = unsafe { stream.client.Stop() };
     }
 }
 
@@ -1287,7 +1359,7 @@ fn supervisor_loop(
                     ) {
                         Ok(sess) => {
                             tracing::info!(
-                                "WASAPI 4-stream session started: VCap='{}', VRen='{}', SCap='{}', SRen='{}'",
+                                "WASAPI session started: VCap='{}', VRen='{}', SCap='{}', SRen='{}'",
                                 sess.endpoints.virtual_capture.name,
                                 sess.endpoints.virtual_render.name,
                                 sess.endpoints.scarlett_capture.name,

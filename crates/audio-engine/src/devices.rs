@@ -9,20 +9,24 @@ pub enum AudioFlow {
     Render,
 }
 
-/// Identifies which of the 4 router endpoints an operation or error refers to.
+/// Identifies which router endpoint an operation or error refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceRole {
     VirtualCapture,
     VirtualRender,
     ScarlettCapture,
     ScarlettRender,
+    WriterCapture,
+    WriterRender,
 }
 
 impl DeviceRole {
     pub const fn flow(self) -> AudioFlow {
         match self {
-            DeviceRole::VirtualCapture | DeviceRole::ScarlettCapture => AudioFlow::Capture,
-            DeviceRole::VirtualRender | DeviceRole::ScarlettRender => AudioFlow::Render,
+            Self::VirtualCapture | Self::ScarlettCapture | Self::WriterCapture => {
+                AudioFlow::Capture
+            }
+            Self::VirtualRender | Self::ScarlettRender | Self::WriterRender => AudioFlow::Render,
         }
     }
 
@@ -30,8 +34,10 @@ impl DeviceRole {
         match self {
             DeviceRole::VirtualCapture => "가상 입력 (Kakao Out / Cable A Output)",
             DeviceRole::VirtualRender => "가상 출력 (Kakao In / Cable B Input)",
-            DeviceRole::ScarlettCapture => "Scarlett 2i2 입력 (In 1/2)",
-            DeviceRole::ScarlettRender => "Scarlett 2i2 출력 (Out 1/2)",
+            Self::ScarlettCapture => "방송 인터페이스 입력",
+            Self::ScarlettRender => "방송 인터페이스 출력",
+            Self::WriterCapture => "작가 마이크",
+            Self::WriterRender => "작가 헤드셋",
         }
     }
 
@@ -41,6 +47,8 @@ impl DeviceRole {
             DeviceRole::VirtualRender => 2,
             DeviceRole::ScarlettCapture => 3,
             DeviceRole::ScarlettRender => 4,
+            Self::WriterCapture => 5,
+            Self::WriterRender => 6,
         }
     }
 
@@ -50,6 +58,8 @@ impl DeviceRole {
             2 => Some(DeviceRole::VirtualRender),
             3 => Some(DeviceRole::ScarlettCapture),
             4 => Some(DeviceRole::ScarlettRender),
+            5 => Some(Self::WriterCapture),
+            6 => Some(Self::WriterRender),
             _ => None,
         }
     }

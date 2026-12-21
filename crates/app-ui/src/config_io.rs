@@ -69,10 +69,8 @@ pub fn save_config(path: &Path, config: &AudioConfig) -> Result<(), String> {
                 .map_err(|e| format!("설정 디렉터리 생성 실패 ({}): {e}", parent.display()))?;
         }
     }
-    let body = toml::to_string_pretty(config)
-        .map_err(|e| format!("TOML 직렬화 실패: {e}"))?;
-    fs::write(path, body)
-        .map_err(|e| format!("설정 파일 저장 실패 ({}): {e}", path.display()))
+    let body = toml::to_string_pretty(config).map_err(|e| format!("TOML 직렬화 실패: {e}"))?;
+    fs::write(path, body).map_err(|e| format!("설정 파일 저장 실패 ({}): {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -93,5 +91,47 @@ mod tests {
         assert!((cfg.ramp_ms - 20.0).abs() < 1e-6);
         assert_eq!(cfg.channel_map.writer_in_ch, 0);
         assert_eq!(cfg.channel_map.mixer_in_ch, 1);
+        assert!(cfg.writer_devices.is_none());
+    }
+
+    #[test]
+    fn separate_writer_devices_round_trip_with_mixer_on_channel_one() {
+        let mut cfg: AudioConfig = toml::from_str(
+            r#"
+            [devices.virtual_capture]
+            name_contains = "CABLE-A Output"
+
+            [devices.virtual_render]
+            name_contains = "CABLE-B Input"
+
+            [devices.scarlett_capture]
+            device_id = "scarlett-in"
+
+            [devices.scarlett_render]
+            device_id = "scarlett-out"
+
+            [channel_map]
+            writer_in_ch = 0
+            writer_out_ch = 0
+            mixer_in_ch = 0
+            mixer_out_ch = 0
+
+            [writer_devices.capture]
+            device_id = "headset-mic"
+
+            [writer_devices.render]
+            device_id = "headset-earphones"
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.validate().is_ok());
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        assert_eq!(toml::from_str::<AudioConfig>(&serialized).unwrap(), cfg);
+
+        cfg.writer_devices.as_mut().unwrap().render = audio_engine::DeviceMatch::by_name("");
+        assert_eq!(
+            cfg.validate(),
+            Err(audio_engine::ConfigError::MissingWriterDevice)
+        );
     }
 }

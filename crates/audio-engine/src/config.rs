@@ -39,7 +39,7 @@ impl DeviceMatch {
     }
 }
 
-/// The 4 WASAPI endpoints required by the router.
+/// The VB-Cable and broadcast interface endpoints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSelection {
     /// Captures audio coming out of KakaoTalk (e.g. VB-Cable A Output).
@@ -61,6 +61,13 @@ impl Default for DeviceSelection {
             scarlett_render: DeviceMatch::by_name("Scarlett 2i2"),
         }
     }
+}
+
+/// Separate endpoints for a headset with a microphone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriterDevices {
+    pub capture: DeviceMatch,
+    pub render: DeviceMatch,
 }
 
 /// 0-based channel mapping on the Focusrite Scarlett 2i2 (2-In / 2-Out mono split).
@@ -89,11 +96,11 @@ impl Default for ScarlettChannelMap {
 
 impl ScarlettChannelMap {
     pub fn min_capture_channels(&self) -> usize {
-        self.writer_in_ch.max(self.mixer_in_ch) + 1
+        self.writer_in_ch.max(self.mixer_in_ch).saturating_add(1)
     }
 
     pub fn min_render_channels(&self) -> usize {
-        self.writer_out_ch.max(self.mixer_out_ch) + 1
+        self.writer_out_ch.max(self.mixer_out_ch).saturating_add(1)
     }
 }
 
@@ -142,6 +149,9 @@ pub struct AudioConfig {
     pub channel_map: ScarlettChannelMap,
     #[serde(default)]
     pub devices: DeviceSelection,
+    /// Existing configurations use the Scarlett channel map for both roles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer_devices: Option<WriterDevices>,
     #[serde(default)]
     pub update: UpdateConfig,
 }
@@ -172,6 +182,7 @@ impl Default for AudioConfig {
             auto_retry_ms: default_auto_retry_ms(),
             channel_map: ScarlettChannelMap::default(),
             devices: DeviceSelection::default(),
+            writer_devices: None,
             update: UpdateConfig::default(),
         }
     }
@@ -189,6 +200,8 @@ pub enum ConfigError {
     DuplicateInputChannel(usize),
     #[error("Scarlett output channels must be distinct (got {0} and {0})")]
     DuplicateOutputChannel(usize),
+    #[error("작가 오디오에서 마이크와 헤드셋을 모두 선택하세요.")]
+    MissingWriterDevice,
     #[error("auto_retry_ms must be between 250 and 30000 ms (got {0})")]
     InvalidRetryInterval(u64),
 }
@@ -204,15 +217,24 @@ impl AudioConfig {
         if !self.ramp_ms.is_finite() || !(10.0..=30.0).contains(&self.ramp_ms) {
             return Err(ConfigError::InvalidRampMs(self.ramp_ms));
         }
-        if self.channel_map.writer_in_ch == self.channel_map.mixer_in_ch {
-            return Err(ConfigError::DuplicateInputChannel(
-                self.channel_map.writer_in_ch,
-            ));
-        }
-        if self.channel_map.writer_out_ch == self.channel_map.mixer_out_ch {
-            return Err(ConfigError::DuplicateOutputChannel(
-                self.channel_map.writer_out_ch,
-            ));
+        if let Some(writer) = &self.writer_devices {
+            if [&writer.capture, &writer.render].iter().any(|device| {
+                device.device_id.as_deref().unwrap_or("").trim().is_empty()
+                    && device.name_contains.trim().is_empty()
+            }) {
+                return Err(ConfigError::MissingWriterDevice);
+            }
+        } else {
+            if self.channel_map.writer_in_ch == self.channel_map.mixer_in_ch {
+                return Err(ConfigError::DuplicateInputChannel(
+                    self.channel_map.writer_in_ch,
+                ));
+            }
+            if self.channel_map.writer_out_ch == self.channel_map.mixer_out_ch {
+                return Err(ConfigError::DuplicateOutputChannel(
+                    self.channel_map.writer_out_ch,
+                ));
+            }
         }
         if !(250..=30_000).contains(&self.auto_retry_ms) {
             return Err(ConfigError::InvalidRetryInterval(self.auto_retry_ms));

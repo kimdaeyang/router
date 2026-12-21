@@ -3376,12 +3376,14 @@ version = "0.1.5"
 dependencies = [
  "audio-engine",
  "eframe",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "windows",
  "winresource",
 ]
 
