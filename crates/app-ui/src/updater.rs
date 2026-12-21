@@ -138,7 +138,6 @@ pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<(), String>
     }
 
     if let Err(spawn_err) = Command::new(&current_exe).spawn() {
-        // Roll back if the new binary fails to start
         let _ = fs::remove_file(&current_exe);
         let _ = fs::rename(&backup, &current_exe);
         return Err(format!("새 버전 실행 실패: {spawn_err}"));
@@ -184,49 +183,96 @@ fn effective_token(cfg: &UpdateConfig) -> Option<String> {
         })
 }
 
+/// Extracts the release tag (e.g. `v0.1.5`) from GitHub's `/releases/latest` 302 Location header.
+pub fn parse_tag_from_redirect_location(location: &str) -> Option<String> {
+    let trimmed = location.trim().trim_end_matches('/');
+    let (_, tag) = trimmed.rsplit_once("/tag/")?;
+    let clean = tag.split(['?', '#']).next()?.trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
 fn run_check_and_download(cfg: &UpdateConfig, state: &Arc<Mutex<UpdateState>>) -> UpdateState {
+    let repo = cfg.repo.trim();
+    let token = effective_token(cfg);
+
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
-        .timeout_read(Duration::from_secs(30))
+        .timeout_read(Duration::from_secs(60))
         .build();
 
-    let token = effective_token(cfg);
-    let url = format!(
-        "https://api.github.com/repos/{}/releases/latest",
-        cfg.repo.trim()
-    );
+    // If a private token is configured, use authenticated GitHub API;
+    // otherwise use rate-limit-free `github.com/{repo}/releases/latest` 302 redirect!
+    let (tag_name, download_url, api_asset_url, expected_size) = if let Some(ref tok) = token {
+        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        let release: GithubRelease = match agent
+            .get(&url)
+            .set("User-Agent", &format!("voicetalk-router/{CURRENT_VERSION}"))
+            .set("Accept", "application/vnd.github+json")
+            .set("Authorization", &format!("Bearer {tok}"))
+            .call()
+        {
+            Ok(resp) => match resp.into_json() {
+                Ok(r) => r,
+                Err(e) => return UpdateState::Failed(format!("릴리즈 정보 파싱 실패: {e}")),
+            },
+            Err(ureq::Error::Status(401 | 403 | 404, _)) => return UpdateState::AuthRequired,
+            Err(e) => return UpdateState::Failed(format!("업데이트 확인 실패: {e}")),
+        };
 
-    let mut req = agent
-        .get(&url)
-        .set("User-Agent", &format!("voicetalk-router/{CURRENT_VERSION}"))
-        .set("Accept", "application/vnd.github+json");
-    if let Some(ref tok) = token {
-        req = req.set("Authorization", &format!("Bearer {tok}"));
-    }
-
-    let release: GithubRelease = match req.call() {
-        Ok(resp) => match resp.into_json() {
-            Ok(r) => r,
-            Err(e) => return UpdateState::Failed(format!("릴리즈 정보 파싱 실패: {e}")),
-        },
-        Err(ureq::Error::Status(401 | 403 | 404, _)) => {
-            return UpdateState::AuthRequired;
+        if !is_newer_version(&release.tag_name, CURRENT_VERSION) {
+            return UpdateState::UpToDate;
         }
-        Err(e) => {
-            tracing::debug!("Auto-update check skipped/failed: {e}");
-            return UpdateState::Failed(format!("업데이트 확인 실패: {e}"));
+        let Some(asset) = find_exe_asset(&release) else {
+            return UpdateState::Failed(format!(
+                "{} 릴리즈에 {} 파일이 없습니다",
+                release.tag_name, ASSET_EXE_NAME
+            ));
+        };
+        (
+            release.tag_name.clone(),
+            asset.browser_download_url.clone(),
+            Some(asset.url.clone()),
+            (asset.size > 0).then_some(asset.size),
+        )
+    } else {
+        // Rate-limit-free public release check via HTTP 302 redirect
+        let latest_url = format!("https://github.com/{repo}/releases/latest");
+        let no_redir_agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(15))
+            .build();
+
+        let tag = match no_redir_agent
+            .get(&latest_url)
+            .set("User-Agent", &format!("voicetalk-router/{CURRENT_VERSION}"))
+            .call()
+        {
+            Ok(resp) if (300..400).contains(&resp.status()) => {
+                match resp.header("location").and_then(parse_tag_from_redirect_location) {
+                    Some(t) => t,
+                    None => return UpdateState::UpToDate,
+                }
+            }
+            Ok(_) => return UpdateState::UpToDate,
+            Err(ureq::Error::Status(401 | 403 | 404, _)) => return UpdateState::AuthRequired,
+            Err(e) => {
+                tracing::debug!("Auto-update check failed: {e}");
+                return UpdateState::Failed(format!("업데이트 확인 실패: {e}"));
+            }
+        };
+
+        if !is_newer_version(&tag, CURRENT_VERSION) {
+            return UpdateState::UpToDate;
         }
-    };
 
-    if !is_newer_version(&release.tag_name, CURRENT_VERSION) {
-        return UpdateState::UpToDate;
-    }
-
-    let Some(asset) = find_exe_asset(&release) else {
-        return UpdateState::Failed(format!(
-            "{} 릴리즈에 {} 파일이 없습니다",
-            release.tag_name, ASSET_EXE_NAME
-        ));
+        let direct_url =
+            format!("https://github.com/{repo}/releases/download/{tag}/{ASSET_EXE_NAME}");
+        (tag, direct_url, None, None)
     };
 
     let current_exe = match std::env::current_exe() {
@@ -234,19 +280,16 @@ fn run_check_and_download(cfg: &UpdateConfig, state: &Arc<Mutex<UpdateState>>) -
         Err(e) => return UpdateState::Failed(format!("실행 경로 확인 실패: {e}")),
     };
     let staged = staged_exe_path(&current_exe);
-    let total_bytes = (asset.size > 0).then_some(asset.size);
 
     if let Ok(mut g) = state.lock() {
         *g = UpdateState::Downloading {
-            version: release.tag_name.clone(),
+            version: tag_name.clone(),
             downloaded: 0,
-            total: total_bytes,
+            total: expected_size,
         };
     }
 
-    // Download asset: if token is present (Private repo), hit GitHub API asset endpoint
-    // with `Accept: application/octet-stream` and follow redirect without leaking Authorization.
-    let download_resp = if let Some(ref tok) = token {
+    let download_resp = if let (Some(ref tok), Some(ref api_url)) = (&token, &api_asset_url) {
         let no_redir_agent = ureq::AgentBuilder::new()
             .redirects(0)
             .timeout_connect(Duration::from_secs(6))
@@ -254,7 +297,7 @@ fn run_check_and_download(cfg: &UpdateConfig, state: &Arc<Mutex<UpdateState>>) -
             .build();
 
         match no_redir_agent
-            .get(&asset.url)
+            .get(api_url)
             .set("User-Agent", &format!("voicetalk-router/{CURRENT_VERSION}"))
             .set("Accept", "application/octet-stream")
             .set("Authorization", &format!("Bearer {tok}"))
@@ -274,7 +317,7 @@ fn run_check_and_download(cfg: &UpdateConfig, state: &Arc<Mutex<UpdateState>>) -
         }
     } else {
         agent
-            .get(&asset.browser_download_url)
+            .get(&download_url)
             .set("User-Agent", &format!("voicetalk-router/{CURRENT_VERSION}"))
             .call()
     };
@@ -287,7 +330,7 @@ fn run_check_and_download(cfg: &UpdateConfig, state: &Arc<Mutex<UpdateState>>) -
     let content_len = resp
         .header("content-length")
         .and_then(|v| v.parse::<u64>().ok())
-        .or(total_bytes);
+        .or(expected_size);
 
     let mut reader = resp.into_reader();
     let mut file = match File::create(&staged) {
@@ -313,7 +356,7 @@ fn run_check_and_download(cfg: &UpdateConfig, state: &Arc<Mutex<UpdateState>>) -
                 downloaded += n as u64;
                 if let Ok(mut g) = state.lock() {
                     *g = UpdateState::Downloading {
-                        version: release.tag_name.clone(),
+                        version: tag_name.clone(),
                         downloaded,
                         total: content_len,
                     };
@@ -334,7 +377,7 @@ fn run_check_and_download(cfg: &UpdateConfig, state: &Arc<Mutex<UpdateState>>) -
     }
 
     UpdateState::ReadyToRestart {
-        version: release.tag_name,
+        version: tag_name,
         staged_path: staged,
     }
 }
@@ -394,21 +437,41 @@ mod tests {
 
     #[test]
     fn semver_comparison_handles_v_prefix_and_prerelease() {
-        assert!(is_newer_version("v0.1.2", "0.1.1"));
+        assert!(is_newer_version("v0.1.5", "0.1.4"));
         assert!(is_newer_version("v1.0.0", "0.9.9"));
-        assert!(!is_newer_version("v0.1.1", "0.1.1"));
-        assert!(!is_newer_version("v0.1.0", "0.1.1"));
-        assert!(!is_newer_version("invalid", "0.1.1"));
+        assert!(!is_newer_version("v0.1.5", "0.1.5"));
+        assert!(!is_newer_version("v0.1.0", "0.1.5"));
+        assert!(!is_newer_version("invalid", "0.1.5"));
         assert_eq!(parse_semver("V2.3.4-rc1"), Some((2, 3, 4)));
+    }
+
+    #[test]
+    fn parses_tag_from_github_latest_redirect() {
+        assert_eq!(
+            parse_tag_from_redirect_location(
+                "https://github.com/kimdaeyang/router/releases/tag/v0.1.5"
+            ),
+            Some("v0.1.5".to_string())
+        );
+        assert_eq!(
+            parse_tag_from_redirect_location(
+                "https://github.com/kimdaeyang/router/releases/tag/v1.2.3/"
+            ),
+            Some("v1.2.3".to_string())
+        );
+        assert_eq!(
+            parse_tag_from_redirect_location("https://github.com/kimdaeyang/router/releases"),
+            None
+        );
     }
 
     #[test]
     fn finds_voicetalk_router_exe_asset() {
         let rel = GithubRelease {
-            tag_name: "v0.1.3".into(),
+            tag_name: "v0.1.5".into(),
             assets: vec![
                 GithubAsset {
-                    name: "voicetalk-router-v0.1.3-windows-x64.zip".into(),
+                    name: "voicetalk-router-v0.1.5-windows-x64.zip".into(),
                     url: "https://api.github.com/assets/1".into(),
                     browser_download_url: "https://example.com/zip".into(),
                     size: 1000,
