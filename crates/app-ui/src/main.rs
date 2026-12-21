@@ -46,11 +46,17 @@ fn main() -> eframe::Result<()> {
     let config_path = config_io::default_config_path();
     let (config, _) = config_io::load_or_default(&config_path);
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("VoiceTalk Router")
+        .with_inner_size(COMPACT_SIZE)
+        .with_min_inner_size([300.0, 196.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("VoiceTalk Router")
-            .with_inner_size(COMPACT_SIZE)
-            .with_min_inner_size([300.0, 196.0]),
+        viewport,
         ..Default::default()
     };
 
