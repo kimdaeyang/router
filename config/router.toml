@@ -1,0 +1,31 @@
+# KakaoTalk VoiceTalk Router Configuration
+# Focusrite Scarlett 2i2 (2-In / 2-Out mono mapping) + Virtual Audio Cable pair (VB-Cable A + B)
+
+sample_rate = 48000
+buffer_frames = 480          # 10ms @ 48kHz
+ramp_ms = 20.0               # Allowed range: 10.0 ..= 30.0 ms
+output_transition_mode = "break_before_make" # "break_before_make" | "crossfade"
+auto_retry_ms = 2000
+
+[channel_map]
+# 0-based channel indices on Scarlett 2i2
+writer_in_ch = 0             # 2i2 In 1 (Left)  -> Writer Mic
+mixer_in_ch = 1              # 2i2 In 2 (Right) -> Broadcast Mixer AUX N-1
+writer_out_ch = 0            # 2i2 Out 1 (Left) -> Writer Monitor
+mixer_out_ch = 1             # 2i2 Out 2 (Right)-> Broadcast Mixer Input
+
+[devices.virtual_capture]
+# KakaoTalk Speaker -> Cable A Input (Render) -> App reads Cable A Output (Capture)
+name_contains = "CABLE-A Output"
+
+[devices.virtual_render]
+# App writes Cable B Input (Render) -> KakaoTalk Mic reads Cable B Output (Capture)
+name_contains = "CABLE-B Input"
+
+[devices.scarlett_capture]
+# Focusrite Scarlett 2i2 Capture (Ch1: Writer Mic, Ch2: Mixer N-1)
+name_contains = "Scarlett 2i2"
+
+[devices.scarlett_render]
+# Focusrite Scarlett 2i2 Render (Ch1: Writer Out, Ch2: Mixer Out)
+name_contains = "Scarlett 2i2"
