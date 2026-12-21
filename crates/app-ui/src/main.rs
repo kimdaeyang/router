@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use updater::{AutoUpdater, UpdateState, CURRENT_VERSION};
 
 const COMPACT_SIZE: [f32; 2] = [340.0, 224.0];
-const SETTINGS_SIZE: [f32; 2] = [480.0, 560.0];
+const SETTINGS_WIDTH: f32 = 480.0;
+const SETTINGS_INITIAL_HEIGHT: f32 = 580.0;
 
 // Refined Studio Obsidian Palette (strictly valid opaque / unmultiplied colors)
 const BG_CANVAS: Color32 = Color32::from_rgb(14, 16, 21);
@@ -178,13 +179,13 @@ struct RouterApp {
     updater: AutoUpdater,
     config_path: PathBuf,
     draft_config: AudioConfig,
-    draft_token_input: String,
     settings_open: bool,
     settings_feedback: Option<String>,
     capture_devices: Vec<AudioDeviceInfo>,
     render_devices: Vec<AudioDeviceInfo>,
     started_at: Instant,
     update_restart_triggered: bool,
+    last_settings_height: f32,
 }
 
 impl RouterApp {
@@ -199,20 +200,19 @@ impl RouterApp {
 
         let capture_devices = enumerate_devices(AudioFlow::Capture).unwrap_or_default();
         let render_devices = enumerate_devices(AudioFlow::Render).unwrap_or_default();
-        let draft_token_input = config.update.github_token.clone().unwrap_or_default();
 
         Self {
             engine,
             updater,
             config_path,
             draft_config: config,
-            draft_token_input,
             settings_open: false,
             settings_feedback: None,
             capture_devices,
             render_devices,
             started_at: Instant::now(),
             update_restart_triggered: false,
+            last_settings_height: SETTINGS_INITIAL_HEIGHT,
         }
     }
 
@@ -247,14 +247,12 @@ impl RouterApp {
         self.settings_feedback = None;
         if open {
             self.draft_config = self.engine.config().clone();
-            self.draft_token_input = self
-                .draft_config
-                .update
-                .github_token
-                .clone()
-                .unwrap_or_default();
             self.refresh_devices();
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::from(SETTINGS_SIZE)));
+            self.last_settings_height = SETTINGS_INITIAL_HEIGHT;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                SETTINGS_WIDTH,
+                SETTINGS_INITIAL_HEIGHT,
+            )));
         } else {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::from(COMPACT_SIZE)));
         }
@@ -360,7 +358,8 @@ impl RouterApp {
         ui: &mut egui::Ui,
         status: &EngineStatus,
         update_state: &UpdateState,
-    ) {
+    ) -> f32 {
+        let start_y = ui.cursor().top();
         // Header
         ui.horizontal(|ui| {
             ui.label(
@@ -408,11 +407,8 @@ impl RouterApp {
 
         let combo_w = (ui.available_width() - 120.0).clamp(200.0, 324.0);
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // Card 1: Audio Interface & Channels
-                settings_card(ui, "오디오카드", |ui| {
+        // Card 1: Audio Interface & Channels
+        settings_card(ui, "오디오카드", |ui| {
                     egui::Grid::new("card_audio_grid")
                         .num_columns(2)
                         .spacing([12.0, 9.0])
@@ -540,22 +536,9 @@ impl RouterApp {
                             {
                                 let mut check_cfg = self.draft_config.update.clone();
                                 check_cfg.enabled = true;
-                                check_cfg.github_token =
-                                    non_empty_trimmed(&self.draft_token_input);
                                 self.updater.check_in_background(check_cfg);
                             }
                         });
-                    });
-
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("토큰 (선택)").size(12.0).color(TEXT_SECONDARY));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.draft_token_input)
-                                .password(true)
-                                .desired_width(combo_w)
-                                .hint_text("비공개 저장소용 GitHub 토큰 (Public이면 불필요)"),
-                        );
                     });
 
                     let status_line = match update_state {
@@ -586,8 +569,7 @@ impl RouterApp {
                             Color32::from_rgb(74, 222, 128),
                         )),
                         UpdateState::AuthRequired => Some((
-                            "저장소 접근 불가: 비공개 저장소는 토큰 입력 또는 Public 전환이 필요합니다"
-                                .to_string(),
+                            "릴리즈 저장소에 접근할 수 없습니다".to_string(),
                             Color32::from_rgb(250, 204, 21),
                         )),
                         UpdateState::Failed(msg) => {
@@ -649,7 +631,8 @@ impl RouterApp {
                         .wrap(),
                     );
                 }
-            });
+
+        (ui.cursor().top() - start_y).max(0.0)
     }
 
     fn render_settings_footer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -669,7 +652,6 @@ impl RouterApp {
         .min_size(Vec2::new(save_w, 40.0));
 
         if ui.add(save_btn).clicked() {
-            self.draft_config.update.github_token = non_empty_trimmed(&self.draft_token_input);
             match self.engine.apply_config(self.draft_config.clone()) {
                 Ok(()) => match config_io::save_config(&self.config_path, &self.draft_config) {
                     Ok(()) => {
@@ -720,7 +702,7 @@ impl eframe::App for RouterApp {
         }
 
         if self.settings_open {
-            egui::TopBottomPanel::bottom("settings_footer")
+            let footer_resp = egui::TopBottomPanel::bottom("settings_footer")
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(
@@ -737,7 +719,7 @@ impl eframe::App for RouterApp {
                     self.render_settings_footer(ctx, ui);
                 });
 
-            egui::CentralPanel::default()
+            let body_h = egui::CentralPanel::default()
                 .frame(
                     egui::Frame::NONE
                         .fill(BG_CANVAS)
@@ -745,12 +727,25 @@ impl eframe::App for RouterApp {
                             left: 14,
                             right: 14,
                             top: 14,
-                            bottom: 4,
+                            bottom: 6,
                         }),
                 )
                 .show(ctx, |ui| {
-                    self.render_settings_body(ctx, ui, &status, &update_state);
-                });
+                    self.render_settings_body(ctx, ui, &status, &update_state)
+                })
+                .inner;
+
+            // Dynamically resize window height to fit all settings cards without a scrollbar.
+            let desired_h = (body_h + footer_resp.response.rect.height() + 26.0)
+                .ceil()
+                .clamp(460.0, 920.0);
+            if (desired_h - self.last_settings_height).abs() > 2.0 {
+                self.last_settings_height = desired_h;
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                    SETTINGS_WIDTH,
+                    desired_h,
+                )));
+            }
         } else {
             egui::CentralPanel::default()
                 .frame(
@@ -765,15 +760,6 @@ impl eframe::App for RouterApp {
 
         let repaint_ms = if self.is_broadcast_active() { 33 } else { 80 };
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
-    }
-}
-
-fn non_empty_trimmed(s: &str) -> Option<String> {
-    let t = s.trim();
-    if t.is_empty() {
-        None
-    } else {
-        Some(t.to_string())
     }
 }
 
