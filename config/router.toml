@@ -29,3 +29,9 @@ name_contains = "Scarlett 2i2"
 [devices.scarlett_render]
 # Focusrite Scarlett 2i2 Render (Ch1: Writer Out, Ch2: Mixer Out)
 name_contains = "Scarlett 2i2"
+
+[update]
+enabled = true
+repo = "kimdaeyang/router"
+# 비공개(Private) 저장소에서 자동 업데이트하려면 읽기 전용 GitHub PAT를 설정하거나 저장소를 Public으로 전환하세요.
+# github_token = "github_pat_..."

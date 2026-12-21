@@ -97,6 +97,35 @@ impl ScarlettChannelMap {
     }
 }
 
+/// Auto-update configuration checked on startup against GitHub Releases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    #[serde(default = "default_auto_update")]
+    pub enabled: bool,
+    #[serde(default = "default_update_repo")]
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_token: Option<String>,
+}
+
+fn default_auto_update() -> bool {
+    true
+}
+
+fn default_update_repo() -> String {
+    "kimdaeyang/router".to_string()
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_auto_update(),
+            repo: default_update_repo(),
+            github_token: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioConfig {
     #[serde(default = "default_sample_rate")]
@@ -113,6 +142,8 @@ pub struct AudioConfig {
     pub channel_map: ScarlettChannelMap,
     #[serde(default)]
     pub devices: DeviceSelection,
+    #[serde(default)]
+    pub update: UpdateConfig,
 }
 
 fn default_sample_rate() -> u32 {
@@ -141,6 +172,7 @@ impl Default for AudioConfig {
             auto_retry_ms: default_auto_retry_ms(),
             channel_map: ScarlettChannelMap::default(),
             devices: DeviceSelection::default(),
+            update: UpdateConfig::default(),
         }
     }
 }

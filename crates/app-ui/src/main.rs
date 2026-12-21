@@ -1,6 +1,7 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 mod config_io;
+mod updater;
 
 use audio_engine::{
     enumerate_devices, AudioConfig, AudioDeviceInfo, AudioEngine, AudioFlow, DeviceMatch,
@@ -13,17 +14,18 @@ use eframe::egui::{
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use updater::{AutoUpdater, UpdateState, CURRENT_VERSION};
 
 const COMPACT_SIZE: [f32; 2] = [340.0, 224.0];
-const SETTINGS_SIZE: [f32; 2] = [470.0, 444.0];
+const SETTINGS_SIZE: [f32; 2] = [480.0, 560.0];
 
-// Refined Studio Obsidian Palette
+// Refined Studio Obsidian Palette (strictly valid opaque / unmultiplied colors)
 const BG_CANVAS: Color32 = Color32::from_rgb(14, 16, 21);
-const BG_SURFACE: Color32 = Color32::from_rgb(22, 25, 33);
-const BG_CONTROL: Color32 = Color32::from_rgb(30, 34, 45);
-const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(39, 45, 59);
-const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 18);
-const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 34);
+const BG_SURFACE: Color32 = Color32::from_rgb(22, 26, 35);
+const BG_CONTROL: Color32 = Color32::from_rgb(31, 36, 48);
+const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(42, 49, 64);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(42, 48, 62);
+const BORDER_STRONG: Color32 = Color32::from_rgb(66, 76, 98);
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);
 const TEXT_SECONDARY: Color32 = Color32::from_rgb(148, 163, 184);
 
@@ -35,6 +37,12 @@ const ACCENT_RED: Color32 = Color32::from_rgb(225, 45, 57);
 const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(240, 62, 74);
 const ACCENT_RED_PRESS: Color32 = Color32::from_rgb(194, 33, 44);
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+fn load_app_icon() -> Result<egui::IconData, String> {
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG).map_err(|e| e.to_string())
+}
+
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -42,6 +50,8 @@ fn main() -> eframe::Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+
+    updater::cleanup_old_binary();
 
     let config_path = config_io::default_config_path();
     let (config, _) = config_io::load_or_default(&config_path);
@@ -51,7 +61,7 @@ fn main() -> eframe::Result<()> {
         .with_inner_size(COMPACT_SIZE)
         .with_min_inner_size([300.0, 196.0]);
 
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+    if let Ok(icon) = load_app_icon() {
         viewport = viewport.with_icon(icon);
     }
 
@@ -102,20 +112,27 @@ fn configure_fonts(ctx: &egui::Context) {
 }
 
 fn configure_visuals(ctx: &egui::Context) {
+    // Force Dark theme regardless of Windows system Light/Dark preference.
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::Dark);
+
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_SURFACE;
-    visuals.extreme_bg_color = Color32::from_rgb(10, 12, 16);
+    visuals.extreme_bg_color = Color32::from_rgb(12, 14, 20);
+    visuals.faint_bg_color = BG_SURFACE;
     visuals.popup_shadow = egui::Shadow {
         offset: [0, 8],
         blur: 20,
         spread: 0,
-        color: Color32::from_black_alpha(140),
+        color: Color32::from_black_alpha(150),
     };
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
 
     visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
+    visuals.widgets.noninteractive.weak_bg_fill = BG_SURFACE;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_SECONDARY);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
@@ -137,26 +154,37 @@ fn configure_visuals(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(47, 107, 255, 65);
+    visuals.widgets.open.bg_fill = BG_CONTROL_HOVER;
+    visuals.widgets.open.weak_bg_fill = BG_CONTROL_HOVER;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.open.corner_radius = CornerRadius::same(8);
+
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(47, 107, 255, 70);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
 
     let mut style = (*ctx.style()).clone();
-    style.visuals = visuals;
+    style.visuals = visuals.clone();
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
-    style.spacing.combo_height = 240.0;
+    style.spacing.combo_height = 220.0;
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
     ctx.set_style(style);
 }
 
 struct RouterApp {
     engine: AudioEngine,
+    updater: AutoUpdater,
     config_path: PathBuf,
     draft_config: AudioConfig,
+    draft_token_input: String,
     settings_open: bool,
     settings_feedback: Option<String>,
     capture_devices: Vec<AudioDeviceInfo>,
     render_devices: Vec<AudioDeviceInfo>,
     started_at: Instant,
+    update_restart_triggered: bool,
 }
 
 impl RouterApp {
@@ -164,18 +192,27 @@ impl RouterApp {
         let engine = AudioEngine::new(config.clone());
         engine.start();
 
+        let updater = AutoUpdater::new();
+        if config.update.enabled {
+            updater.check_in_background(config.update.clone());
+        }
+
         let capture_devices = enumerate_devices(AudioFlow::Capture).unwrap_or_default();
         let render_devices = enumerate_devices(AudioFlow::Render).unwrap_or_default();
+        let draft_token_input = config.update.github_token.clone().unwrap_or_default();
 
         Self {
             engine,
+            updater,
             config_path,
             draft_config: config,
+            draft_token_input,
             settings_open: false,
             settings_feedback: None,
             capture_devices,
             render_devices,
             started_at: Instant::now(),
+            update_restart_triggered: false,
         }
     }
 
@@ -210,6 +247,12 @@ impl RouterApp {
         self.settings_feedback = None;
         if open {
             self.draft_config = self.engine.config().clone();
+            self.draft_token_input = self
+                .draft_config
+                .update
+                .github_token
+                .clone()
+                .unwrap_or_default();
             self.refresh_devices();
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::from(SETTINGS_SIZE)));
         } else {
@@ -239,14 +282,46 @@ impl RouterApp {
         matched.map(|d| (d.mix_channels as usize).max(2)).unwrap_or(2)
     }
 
-    fn render_main_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, status: &EngineStatus) {
+    fn render_main_view(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        status: &EngineStatus,
+        update_state: &UpdateState,
+    ) {
         let elapsed = self.started_at.elapsed().as_secs_f32();
         let active = self.is_broadcast_active();
 
-        // Top bar: subtle live status indicator dot (left) + sleek gear button (right)
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             draw_status_dot(ui, status, elapsed);
+
+            // Minimal subtle update badge only while actively downloading or waiting off-air
+            match update_state {
+                UpdateState::Downloading {
+                    version,
+                    downloaded,
+                    total,
+                } => {
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| format!(" {}%", (*downloaded * 100 / t).min(100)))
+                        .unwrap_or_default();
+                    ui.label(
+                        RichText::new(format!("{version} 업데이트{pct}"))
+                            .size(11.0)
+                            .color(Color32::from_rgb(147, 197, 253)),
+                    );
+                }
+                UpdateState::ReadyToRestart { version, .. } if active => {
+                    ui.label(
+                        RichText::new(format!("{version} 대기중"))
+                            .size(11.0)
+                            .color(Color32::from_rgb(250, 204, 21)),
+                    );
+                }
+                _ => {}
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if gear_icon_button(ctx, ui).on_hover_text("설정").clicked() {
@@ -257,7 +332,6 @@ impl RouterApp {
 
         ui.add_space(12.0);
 
-        // Centered single hero switch button
         let avail = ui.available_size();
         let btn_size = Vec2::new((avail.x - 24.0).max(210.0), (avail.y - 22.0).max(104.0));
 
@@ -268,11 +342,12 @@ impl RouterApp {
         });
     }
 
-    fn render_settings_view(
+    fn render_settings_body(
         &mut self,
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         status: &EngineStatus,
+        update_state: &UpdateState,
     ) {
         // Header
         ui.horizontal(|ui| {
@@ -281,6 +356,11 @@ impl RouterApp {
                     .size(17.0)
                     .strong()
                     .color(TEXT_PRIMARY),
+            );
+            ui.label(
+                RichText::new(format!("v{CURRENT_VERSION}"))
+                    .size(11.5)
+                    .color(TEXT_SECONDARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if close_icon_button(ui).on_hover_text("닫기").clicked() {
@@ -291,7 +371,7 @@ impl RouterApp {
                         egui::Button::new(
                             RichText::new("새로고침").size(12.0).color(TEXT_SECONDARY),
                         )
-                        .fill(Color32::TRANSPARENT)
+                        .fill(BG_CONTROL)
                         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                         .corner_radius(CornerRadius::same(7)),
                     )
@@ -314,162 +394,289 @@ impl RouterApp {
             .selected_channel_count(&self.draft_config.devices.scarlett_render, &ren_list)
             .max(self.draft_config.channel_map.min_render_channels());
 
-        // Card 1: Audio Interface & Channels
-        settings_card(ui, "오디오카드", |ui| {
-            egui::Grid::new("card_audio_grid")
-                .num_columns(2)
-                .spacing([12.0, 9.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("입력").size(12.5).color(TEXT_SECONDARY));
-                    device_combo(
-                        ui,
-                        "scap_combo",
-                        &mut self.draft_config.devices.scarlett_capture,
-                        &cap_list,
-                        expected_sr,
-                    );
-                    ui.end_row();
+        let combo_w = (ui.available_width() - 120.0).clamp(200.0, 324.0);
 
-                    ui.label(RichText::new("출력").size(12.5).color(TEXT_SECONDARY));
-                    device_combo(
-                        ui,
-                        "sren_combo",
-                        &mut self.draft_config.devices.scarlett_render,
-                        &ren_list,
-                        expected_sr,
-                    );
-                    ui.end_row();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Card 1: Audio Interface & Channels
+                settings_card(ui, "오디오카드", |ui| {
+                    egui::Grid::new("card_audio_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 9.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("입력").size(12.5).color(TEXT_SECONDARY));
+                            device_combo(
+                                ui,
+                                "scap_combo",
+                                &mut self.draft_config.devices.scarlett_capture,
+                                &cap_list,
+                                expected_sr,
+                                combo_w,
+                            );
+                            ui.end_row();
 
-                    ui.label(RichText::new("In 채널").size(12.5).color(TEXT_SECONDARY));
+                            ui.label(RichText::new("출력").size(12.5).color(TEXT_SECONDARY));
+                            device_combo(
+                                ui,
+                                "sren_combo",
+                                &mut self.draft_config.devices.scarlett_render,
+                                &ren_list,
+                                expected_sr,
+                                combo_w,
+                            );
+                            ui.end_row();
+
+                            ui.label(RichText::new("In 채널").size(12.5).color(TEXT_SECONDARY));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("작가").size(12.0).color(TEXT_SECONDARY));
+                                channel_selector(
+                                    ui,
+                                    "writer_in_ch",
+                                    &mut self.draft_config.channel_map.writer_in_ch,
+                                    in_ch_count,
+                                );
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("믹서").size(12.0).color(TEXT_SECONDARY));
+                                channel_selector(
+                                    ui,
+                                    "mixer_in_ch",
+                                    &mut self.draft_config.channel_map.mixer_in_ch,
+                                    in_ch_count,
+                                );
+                            });
+                            ui.end_row();
+
+                            ui.label(RichText::new("Out 채널").size(12.5).color(TEXT_SECONDARY));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("작가").size(12.0).color(TEXT_SECONDARY));
+                                channel_selector(
+                                    ui,
+                                    "writer_out_ch",
+                                    &mut self.draft_config.channel_map.writer_out_ch,
+                                    out_ch_count,
+                                );
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("믹서").size(12.0).color(TEXT_SECONDARY));
+                                channel_selector(
+                                    ui,
+                                    "mixer_out_ch",
+                                    &mut self.draft_config.channel_map.mixer_out_ch,
+                                    out_ch_count,
+                                );
+                            });
+                            ui.end_row();
+                        });
+                });
+
+                ui.add_space(10.0);
+
+                // Card 2: Virtual Audio (KakaoTalk)
+                settings_card(ui, "가상 오디오", |ui| {
+                    egui::Grid::new("card_virtual_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 9.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Kakao Out").size(12.5).color(TEXT_SECONDARY));
+                            device_combo(
+                                ui,
+                                "vcap_combo",
+                                &mut self.draft_config.devices.virtual_capture,
+                                &cap_list,
+                                expected_sr,
+                                combo_w,
+                            );
+                            ui.end_row();
+
+                            ui.label(RichText::new("Kakao In").size(12.5).color(TEXT_SECONDARY));
+                            device_combo(
+                                ui,
+                                "vren_combo",
+                                &mut self.draft_config.devices.virtual_render,
+                                &ren_list,
+                                expected_sr,
+                                combo_w,
+                            );
+                            ui.end_row();
+                        });
+                });
+
+                ui.add_space(10.0);
+
+                // Card 3: Auto-Update
+                settings_card(ui, "자동 업데이트", |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("작가").size(12.0).color(TEXT_SECONDARY));
-                        channel_selector(
-                            ui,
-                            "writer_in_ch",
-                            &mut self.draft_config.channel_map.writer_in_ch,
-                            in_ch_count,
+                        ui.checkbox(
+                            &mut self.draft_config.update.enabled,
+                            RichText::new("실행 시 자동 확인 및 적용")
+                                .size(12.5)
+                                .color(TEXT_PRIMARY),
                         );
-                        ui.add_space(10.0);
-                        ui.label(RichText::new("믹서").size(12.0).color(TEXT_SECONDARY));
-                        channel_selector(
-                            ui,
-                            "mixer_in_ch",
-                            &mut self.draft_config.channel_map.mixer_in_ch,
-                            in_ch_count,
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("지금 확인")
+                                            .size(11.5)
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .fill(BG_CONTROL)
+                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                let mut check_cfg = self.draft_config.update.clone();
+                                check_cfg.enabled = true;
+                                check_cfg.github_token =
+                                    non_empty_trimmed(&self.draft_token_input);
+                                self.updater.check_in_background(check_cfg);
+                            }
+                        });
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("토큰 (선택)").size(12.0).color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.draft_token_input)
+                                .password(true)
+                                .desired_width(combo_w)
+                                .hint_text("비공개 저장소용 GitHub 토큰 (Public이면 불필요)"),
                         );
                     });
-                    ui.end_row();
 
-                    ui.label(RichText::new("Out 채널").size(12.5).color(TEXT_SECONDARY));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("작가").size(12.0).color(TEXT_SECONDARY));
-                        channel_selector(
-                            ui,
-                            "writer_out_ch",
-                            &mut self.draft_config.channel_map.writer_out_ch,
-                            out_ch_count,
+                    let status_line = match update_state {
+                        UpdateState::Idle => None,
+                        UpdateState::Checking => {
+                            Some(("최신 버전 확인 중...".to_string(), TEXT_SECONDARY))
+                        }
+                        UpdateState::UpToDate => Some((
+                            format!("최신 버전입니다 (v{CURRENT_VERSION})"),
+                            Color32::from_rgb(74, 222, 128),
+                        )),
+                        UpdateState::Downloading {
+                            version,
+                            downloaded,
+                            total,
+                        } => {
+                            let pct = total
+                                .filter(|&t| t > 0)
+                                .map(|t| format!(" ({}%)", (*downloaded * 100 / t).min(100)))
+                                .unwrap_or_default();
+                            Some((
+                                format!("{version} 다운로드 중{pct}..."),
+                                Color32::from_rgb(147, 197, 253),
+                            ))
+                        }
+                        UpdateState::ReadyToRestart { version, .. } => Some((
+                            format!("{version} 설치 준비 완료 (자동 재실행)"),
+                            Color32::from_rgb(74, 222, 128),
+                        )),
+                        UpdateState::AuthRequired => Some((
+                            "저장소 접근 불가: 비공개 저장소는 토큰 입력 또는 Public 전환이 필요합니다"
+                                .to_string(),
+                            Color32::from_rgb(250, 204, 21),
+                        )),
+                        UpdateState::Failed(msg) => {
+                            Some((msg.clone(), Color32::from_rgb(252, 165, 165)))
+                        }
+                    };
+                    if let Some((txt, col)) = status_line {
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(txt).size(11.5).color(col)).wrap(),
                         );
-                        ui.add_space(10.0);
-                        ui.label(RichText::new("믹서").size(12.0).color(TEXT_SECONDARY));
-                        channel_selector(
-                            ui,
-                            "mixer_out_ch",
-                            &mut self.draft_config.channel_map.mixer_out_ch,
-                            out_ch_count,
-                        );
-                    });
-                    ui.end_row();
+                    }
                 });
-        });
 
-        ui.add_space(10.0);
+                if let EngineStatus::Error { error, .. } = status {
+                    ui.add_space(10.0);
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(46, 20, 24))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(138, 42, 48)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{error}"))
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(252, 165, 165)),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("재연결 시도")
+                                            .size(11.5)
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(92, 34, 40))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(168, 56, 64)))
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                self.engine.retry_now();
+                            }
+                        });
+                }
 
-        // Card 2: Virtual Audio (KakaoTalk)
-        settings_card(ui, "가상 오디오", |ui| {
-            egui::Grid::new("card_virtual_grid")
-                .num_columns(2)
-                .spacing([12.0, 9.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Kakao Out").size(12.5).color(TEXT_SECONDARY));
-                    device_combo(
-                        ui,
-                        "vcap_combo",
-                        &mut self.draft_config.devices.virtual_capture,
-                        &cap_list,
-                        expected_sr,
+                if let Some(msg) = &self.settings_feedback {
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(msg)
+                                .size(11.5)
+                                .color(Color32::from_rgb(252, 165, 165)),
+                        )
+                        .wrap(),
                     );
-                    ui.end_row();
-
-                    ui.label(RichText::new("Kakao In").size(12.5).color(TEXT_SECONDARY));
-                    device_combo(
-                        ui,
-                        "vren_combo",
-                        &mut self.draft_config.devices.virtual_render,
-                        &ren_list,
-                        expected_sr,
-                    );
-                    ui.end_row();
-                });
-        });
-
-        ui.add_space(8.0);
-
-        if let EngineStatus::Error { error, .. } = status {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{error}"))
-                        .size(11.5)
-                        .color(Color32::from_rgb(248, 113, 113)),
-                );
-                if ui.small_button("재연결").clicked() {
-                    self.engine.retry_now();
                 }
             });
-        }
+    }
 
-        if let Some(msg) = &self.settings_feedback {
-            ui.label(
-                RichText::new(msg)
-                    .size(11.5)
-                    .color(Color32::from_rgb(248, 113, 113)),
-            );
-        }
+    fn render_settings_footer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let save_w = ui.available_width();
+        let save_btn = egui::Button::new(
+            RichText::new("적용 및 저장")
+                .size(14.0)
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .fill(ACCENT_BLUE)
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(147, 197, 253, 85),
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .min_size(Vec2::new(save_w, 40.0));
 
-        // Bottom primary save button
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            ui.add_space(2.0);
-            let save_w = ui.available_width();
-            let save_btn = egui::Button::new(
-                RichText::new("적용 및 저장")
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .fill(ACCENT_BLUE)
-            .stroke(Stroke::new(
-                1.0_f32,
-                Color32::from_rgba_unmultiplied(147, 197, 253, 80),
-            ))
-            .corner_radius(CornerRadius::same(10))
-            .min_size(Vec2::new(save_w, 40.0));
-
-            if ui.add(save_btn).clicked() {
-                match self.engine.apply_config(self.draft_config.clone()) {
-                    Ok(()) => match config_io::save_config(&self.config_path, &self.draft_config) {
-                        Ok(()) => {
-                            self.engine.retry_now();
-                            self.set_settings_open(ctx, false);
+        if ui.add(save_btn).clicked() {
+            self.draft_config.update.github_token = non_empty_trimmed(&self.draft_token_input);
+            match self.engine.apply_config(self.draft_config.clone()) {
+                Ok(()) => match config_io::save_config(&self.config_path, &self.draft_config) {
+                    Ok(()) => {
+                        self.engine.retry_now();
+                        if self.draft_config.update.enabled {
+                            self.updater
+                                .check_in_background(self.draft_config.update.clone());
                         }
-                        Err(e) => {
-                            self.settings_feedback = Some(e);
-                        }
-                    },
-                    Err(e) => {
-                        self.settings_feedback = Some(e.to_string());
+                        self.set_settings_open(ctx, false);
                     }
+                    Err(e) => {
+                        self.settings_feedback = Some(e);
+                    }
+                },
+                Err(e) => {
+                    self.settings_feedback = Some(e.to_string());
                 }
             }
-        });
+        }
     }
 }
 
@@ -480,24 +687,81 @@ impl eframe::App for RouterApp {
         }
 
         let status = self.engine.status();
+        let update_state = self.updater.state();
 
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE
-                    .fill(BG_CANVAS)
-                    .inner_margin(Margin::same(14)),
-            )
-            .show(ctx, |ui| {
-                if self.settings_open {
-                    self.render_settings_view(ctx, ui, &status);
-                } else {
-                    self.render_main_view(ctx, ui, &status);
+        // Automatically apply downloaded update when safely off-air (never interrupt live broadcast).
+        if !self.update_restart_triggered && !self.is_broadcast_active() {
+            if let UpdateState::ReadyToRestart {
+                ref staged_path, ..
+            } = update_state
+            {
+                self.update_restart_triggered = true;
+                self.engine.stop();
+                match updater::apply_staged_update_and_restart(staged_path) {
+                    Ok(()) => std::process::exit(0),
+                    Err(err) => {
+                        tracing::error!("Auto-update apply failed: {err}");
+                        self.settings_feedback = Some(format!("자동 업데이트 적용 실패: {err}"));
+                    }
                 }
-            });
+            }
+        }
 
-        // Smooth animation tick (~30fps when live/animating, low-CPU 10fps when idle)
+        if self.settings_open {
+            egui::TopBottomPanel::bottom("settings_footer")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(BG_CANVAS)
+                        .inner_margin(Margin {
+                            left: 14,
+                            right: 14,
+                            top: 8,
+                            bottom: 14,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    self.render_settings_footer(ctx, ui);
+                });
+
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(BG_CANVAS)
+                        .inner_margin(Margin {
+                            left: 14,
+                            right: 14,
+                            top: 14,
+                            bottom: 4,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    self.render_settings_body(ctx, ui, &status, &update_state);
+                });
+        } else {
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(BG_CANVAS)
+                        .inner_margin(Margin::same(14)),
+                )
+                .show(ctx, |ui| {
+                    self.render_main_view(ctx, ui, &status, &update_state);
+                });
+        }
+
         let repaint_ms = if self.is_broadcast_active() { 33 } else { 80 };
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
+    }
+}
+
+fn non_empty_trimmed(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
     }
 }
 
@@ -518,11 +782,9 @@ fn hero_toggle_button(
         response.is_pointer_button_down_on(),
     );
 
-    // Subtle press depression
     let visual_rect = rect.translate(Vec2::new(0.0, press_t * 1.5));
     let radius = CornerRadius::same(18);
 
-    // Soft ambient glow halo behind button
     let pulse = if active {
         0.5 + 0.5 * (elapsed * 2.6).sin()
     } else {
@@ -556,7 +818,6 @@ fn hero_toggle_button(
         ),
     );
 
-    // Main body fill
     let fill = if active {
         if press_t > 0.5 {
             ACCENT_RED_PRESS
@@ -570,7 +831,6 @@ fn hero_toggle_button(
     };
     painter.rect_filled(visual_rect, radius, fill);
 
-    // Subtle top glossy band for depth
     let top_sheen = Rect::from_min_max(
         visual_rect.min,
         Pos2::new(visual_rect.max.x, visual_rect.center().y),
@@ -586,7 +846,6 @@ fn hero_toggle_button(
         Color32::from_rgba_unmultiplied(255, 255, 255, (14.0 + hover_t * 8.0) as u8),
     );
 
-    // Crisp inner rim border
     painter.rect_stroke(
         visual_rect,
         radius,
@@ -597,14 +856,12 @@ fn hero_toggle_button(
         StrokeKind::Inside,
     );
 
-    // Minimal tally indicator + label centered inside button
     let label = if active { "방송 종료" } else { "방송 준비" };
     let center = visual_rect.center();
     let dot_x = center.x - 74.0;
     let dot_pos = Pos2::new(dot_x, center.y + 1.0);
 
     if active {
-        // Live glowing dot
         painter.circle_filled(
             dot_pos,
             7.5 + pulse * 2.0,
@@ -612,7 +869,6 @@ fn hero_toggle_button(
         );
         painter.circle_filled(dot_pos, 4.5, Color32::WHITE);
     } else {
-        // Standby crisp ring dot
         painter.circle_stroke(
             dot_pos,
             4.5,
@@ -807,6 +1063,7 @@ fn device_combo(
     target: &mut DeviceMatch,
     devices: &[AudioDeviceInfo],
     expected_sr: u32,
+    width: f32,
 ) {
     let selected_label = target
         .device_id
@@ -822,7 +1079,7 @@ fn device_combo(
         });
 
     egui::ComboBox::from_id_salt(id)
-        .width(316.0)
+        .width(width)
         .selected_text(selected_label)
         .show_ui(ui, |ui| {
             for dev in devices {
@@ -852,4 +1109,17 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
         lerp(a.b(), b.b()),
         lerp(a.a(), b.a()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_telephone_icon_decodes_cleanly() {
+        let icon = load_app_icon().expect("embedded icon.png must decode cleanly");
+        assert_eq!(icon.width, 256);
+        assert_eq!(icon.height, 256);
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    }
 }

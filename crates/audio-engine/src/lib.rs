@@ -7,7 +7,7 @@ pub mod wasapi_io;
 
 pub use config::{
     AudioConfig, ConfigError, DeviceMatch, DeviceSelection, OutputTransitionMode,
-    ScarlettChannelMap,
+    ScarlettChannelMap, UpdateConfig,
 };
 pub use devices::{enumerate_devices, AudioDeviceInfo, AudioFlow, DeviceRole, EngineError};
 pub use state::{InterlockToken, RouteTarget, RouterState, StateMachine, TransitionError};
