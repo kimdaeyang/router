@@ -58,7 +58,7 @@ fn main() -> eframe::Result<()> {
         .with_inner_size(COMPACT_SIZE)
         .with_decorations(false)
         .with_resizable(false)
-        .with_transparent(true);
+        .with_transparent(false);
 
     if let Some(pos) = initial_top_right_pos() {
         viewport = viewport.with_position(pos);
@@ -190,6 +190,7 @@ struct RouterApp {
     console: Console,
     update_restart_triggered: bool,
     initial_pos_applied: bool,
+    applied_scale: f32,
 }
 
 impl RouterApp {
@@ -220,6 +221,7 @@ impl RouterApp {
             console: Console::default(),
             update_restart_triggered: false,
             initial_pos_applied: false,
+            applied_scale: 0.0,
         }
     }
 
@@ -755,9 +757,14 @@ impl RouterApp {
 
 impl eframe::App for RouterApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let scale = ctx.pixels_per_point().max(0.5);
         if !self.initial_pos_applied {
             self.initial_pos_applied = true;
+            self.applied_scale = scale;
             configure_borderless_top_right_window(ctx, frame);
+        } else if (scale - self.applied_scale).abs() > 0.01 {
+            self.applied_scale = scale;
+            apply_rounded_window_region(frame, scale);
         }
 
         let status = self.engine.status();
@@ -808,7 +815,7 @@ impl eframe::App for RouterApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
+        [0.12, 0.12, 0.13, 1.0]
     }
 }
 
@@ -857,9 +864,42 @@ fn initial_top_right_pos() -> Option<Pos2> {
     None
 }
 
+/// Applies a pixel-accurate Win32 rounded rectangle clipping region (`SetWindowRgn`) matching the
+/// metal rack panel outline (`2..456, 5..97`, corner radius ~10px) without requiring DWM WGL
+/// transparency (which shifts OpenGL surfaces downward by titlebar height on Windows 10).
+fn apply_rounded_window_region(frame: &eframe::Frame, scale: f32) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(win_handle) = handle.as_raw() {
+                let hwnd = HWND(win_handle.hwnd.get() as _);
+                let l = (2.0 * scale).round() as i32;
+                let t = (5.0 * scale).round() as i32;
+                let r = (457.0 * scale).round() as i32;
+                let b = (98.0 * scale).round() as i32;
+                let diam = (20.0 * scale).round() as i32;
+                unsafe {
+                    let rgn = CreateRoundRectRgn(l, t, r, b, diam, diam);
+                    if !rgn.is_invalid() {
+                        // Windows owns `rgn` once SetWindowRgn succeeds; do not DeleteObject it.
+                        let _ = SetWindowRgn(hwnd, rgn, true);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (frame, scale);
+}
+
 /// Converts the undecorated main window to a true Win32 `WS_POPUP` borderless window (zero
-/// `WS_CAPTION` / DWM non-client frame offset across all Windows 10/11 OpenGL ICD drivers) and
-/// places it accurately at the primary monitor's top-right corner in physical pixels.
+/// `WS_CAPTION` / DWM non-client frame offset across all Windows 10/11 OpenGL ICD drivers),
+/// forces an OpenGL surface resize so WGL origin resets to `(0, 0)`, applies `SetWindowRgn` for
+/// crisp rounded corners, and places the panel at the primary monitor's top-right corner.
 fn configure_borderless_top_right_window(ctx: &egui::Context, frame: &eframe::Frame) {
     #[cfg(windows)]
     {
@@ -908,6 +948,17 @@ fn configure_borderless_top_right_window(ctx: &egui::Context, frame: &eframe::Fr
                         let work = info.rcWork;
                         let x_phys = (work.right - w_phys - margin_phys).max(work.left);
                         let y_phys = work.top + margin_phys;
+                        // Nudge width +1 then back to exact width so Windows emits WM_SIZE and
+                        // glutin recreates/resizes the WGL surface with zero caption offset.
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            x_phys,
+                            y_phys,
+                            w_phys + 1,
+                            h_phys,
+                            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
                         let _ = SetWindowPos(
                             hwnd,
                             None,
@@ -915,8 +966,9 @@ fn configure_borderless_top_right_window(ctx: &egui::Context, frame: &eframe::Fr
                             y_phys,
                             w_phys,
                             h_phys,
-                            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
                         );
+                        apply_rounded_window_region(frame, scale);
                         return;
                     }
                 }
