@@ -754,13 +754,10 @@ impl RouterApp {
 }
 
 impl eframe::App for RouterApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.initial_pos_applied {
             self.initial_pos_applied = true;
-            if let Some(work) = primary_monitor_work_area_logical(ctx) {
-                let pos = top_right_panel_pos(work);
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-            }
+            configure_borderless_top_right_window(ctx, frame);
         }
 
         let status = self.engine.status();
@@ -821,16 +818,27 @@ fn top_right_panel_pos(work_area: egui::Rect) -> Pos2 {
     Pos2::new(x.round(), y.round())
 }
 
-/// Best-effort initial top-right position before the egui context is created (avoids startup flash).
+/// Best-effort initial top-right position in logical points (DPI-aware) to avoid startup flash.
 fn initial_top_right_pos() -> Option<Pos2> {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::Graphics::Gdi::{
-            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+            GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, LOGPIXELSX,
+            MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
         };
 
         unsafe {
+            let hdc = GetDC(None);
+            let dpi = if !hdc.is_invalid() {
+                let d = GetDeviceCaps(hdc, LOGPIXELSX);
+                let _ = ReleaseDC(None, hdc);
+                d.max(96)
+            } else {
+                96
+            };
+            let scale = (dpi as f32 / 96.0).max(0.5);
+
             let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -839,14 +847,90 @@ fn initial_top_right_pos() -> Option<Pos2> {
             if GetMonitorInfoW(hmon, &mut info).as_bool() {
                 let w = info.rcWork;
                 let area = egui::Rect::from_min_max(
-                    Pos2::new(w.left as f32, w.top as f32),
-                    Pos2::new(w.right as f32, w.bottom as f32),
+                    Pos2::new(w.left as f32 / scale, w.top as f32 / scale),
+                    Pos2::new(w.right as f32 / scale, w.bottom as f32 / scale),
                 );
                 return Some(top_right_panel_pos(area));
             }
         }
     }
     None
+}
+
+/// Converts the undecorated main window to a true Win32 `WS_POPUP` borderless window (zero
+/// `WS_CAPTION` / DWM non-client frame offset across all Windows 10/11 OpenGL ICD drivers) and
+/// places it accurately at the primary monitor's top-right corner in physical pixels.
+fn configure_borderless_top_right_window(ctx: &egui::Context, frame: &eframe::Frame) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, WS_BORDER, WS_CAPTION,
+            WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_POPUP,
+            WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+        };
+
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(win_handle) = handle.as_raw() {
+                let hwnd = HWND(win_handle.hwnd.get() as _);
+                let scale = ctx.pixels_per_point().max(0.5);
+
+                unsafe {
+                    // Strip WS_CAPTION/WS_BORDER/WS_THICKFRAME so WGL OpenGL origin is strictly (0,0).
+                    let old_style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                    let new_style = (old_style
+                        & !(WS_CAPTION.0 | WS_BORDER.0 | WS_THICKFRAME.0 | WS_SYSMENU.0))
+                        | WS_POPUP.0
+                        | WS_CLIPSIBLINGS.0
+                        | WS_VISIBLE.0;
+                    SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
+
+                    let old_ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                    let new_ex =
+                        (old_ex & !(WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0)) | WS_EX_APPWINDOW.0;
+                    SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
+
+                    let w_phys = (COMPACT_SIZE[0] * scale).round() as i32;
+                    let h_phys = (COMPACT_SIZE[1] * scale).round() as i32;
+                    let margin_phys = (SCREEN_EDGE_MARGIN * scale).round() as i32;
+
+                    let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+                    let mut info = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                        let work = info.rcWork;
+                        let x_phys = (work.right - w_phys - margin_phys).max(work.left);
+                        let y_phys = work.top + margin_phys;
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            x_phys,
+                            y_phys,
+                            w_phys,
+                            h_phys,
+                            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    let _ = frame;
+
+    if let Some(work) = primary_monitor_work_area_logical(ctx) {
+        let pos = top_right_panel_pos(work);
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+    }
 }
 
 /// Returns the primary monitor's usable work area (excluding taskbar) in logical egui points.

@@ -53,25 +53,29 @@ impl Console {
         })
     }
 
-    /// Renders the 459x103 vintage metal panel and handles hitboxes, dragging, and context menu.
+    /// Renders the vintage metal panel fitted cleanly to the viewport rect so image and hitboxes
+    /// never clip or drift at any Windows DPI scale (100%, 125%, 150%, 200%).
     pub fn paint(
         &mut self,
         ui: &mut egui::Ui,
         broadcast_active: bool,
         settings_open: bool,
     ) -> ConsoleAction {
-        let panel_rect =
-            Rect::from_min_size(ui.max_rect().min, vec2(COMPACT_SIZE[0], COMPACT_SIZE[1]));
-        let offset = panel_rect.min.to_vec2();
+        let avail = ui.max_rect();
+        let panel_rect = fit_panel_rect(avail);
+        let sx = panel_rect.width() / COMPACT_SIZE[0];
+        let sy = panel_rect.height() / COMPACT_SIZE[1];
+        let map_pt = |x: f32, y: f32| pos2(panel_rect.left() + x * sx, panel_rect.top() + y * sy);
+        let map_rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            Rect::from_min_max(map_pt(x0, y0), map_pt(x1, y1))
+        };
 
-        // Hitboxes matched to exact pixel coordinates of the 459x103 rack panel sprites.
-        let close_screw_rect =
-            Rect::from_center_size(pos2(19.0, 19.0) + offset, vec2(24.0, 24.0));
-        let phone_rect = Rect::from_min_max(pos2(48.0, 10.0), pos2(138.0, 96.0)).translate(offset);
-        let lever_rect = Rect::from_min_max(pos2(138.0, 18.0), pos2(290.0, 96.0)).translate(offset);
-        let mic_rect = Rect::from_min_max(pos2(290.0, 10.0), pos2(354.0, 96.0)).translate(offset);
-        let settings_rect =
-            Rect::from_center_size(pos2(392.0, 50.0) + offset, vec2(68.0, 68.0));
+        // Hitboxes scaled proportionally to the exact painted panel rect.
+        let close_screw_rect = Rect::from_center_size(map_pt(19.0, 19.0), vec2(24.0 * sx, 24.0 * sy));
+        let phone_rect = map_rect(48.0, 10.0, 138.0, 96.0);
+        let lever_rect = map_rect(138.0, 18.0, 290.0, 96.0);
+        let mic_rect = map_rect(290.0, 10.0, 354.0, 96.0);
+        let settings_rect = Rect::from_center_size(map_pt(392.0, 50.0), vec2(68.0 * sx, 68.0 * sy));
 
         // 1. Register background metal plate FIRST (bottom-most hit-test layer in egui)
         //    so buttons registered after it always receive clicks first.
@@ -177,6 +181,19 @@ impl Console {
 
         action
     }
+}
+
+/// Fits the 459:103 panel cleanly inside `avail` without clipping or distorting aspect ratio.
+fn fit_panel_rect(avail: Rect) -> Rect {
+    let w = avail.width().max(1.0);
+    let h = avail.height().max(1.0);
+    let aspect = COMPACT_SIZE[0] / COMPACT_SIZE[1];
+    let (fit_w, fit_h) = if w / h > aspect {
+        (h * aspect, h)
+    } else {
+        (w, w / aspect)
+    };
+    Rect::from_center_size(avail.center(), vec2(fit_w, fit_h))
 }
 
 #[cfg(test)]
