@@ -10,7 +10,7 @@ use audio_engine::{
     enumerate_devices, AudioConfig, AudioDeviceInfo, AudioEngine, AudioFlow, DeviceMatch,
     DeviceRole, EngineStatus, RouteTarget, RouterState,
 };
-use console::{Console, COMPACT_SIZE};
+use console::{panel_region_rects, Console, COMPACT_SIZE};
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Margin, Pos2, RichText,
     Stroke, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
@@ -175,6 +175,21 @@ fn configure_visuals(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowSetupStage {
+    /// Frame 0: eframe has not yet called `window.set_visible(true)`.
+    /// Apply the clipped panel region early so first show has no dark rectangular frame.
+    Initial,
+    /// Frame 1: `window.set_visible(true)` has finished (so winit will no longer overwrite
+    /// `GWL_STYLE`). Switch to `WS_POPUP`, place top-right, and nudge width +1px so the
+    /// upcoming `SwapBuffers()` forces Windows 10 WGL drivers to re-anchor to `(0, 0)`.
+    StyleAndNudge,
+    /// Frame 2: Restore exact physical width after the nudged frame and lock in the region.
+    Finalize,
+    /// Steady state: keep `WS_POPUP` and pixel-exact region synced across DPI changes.
+    Ready,
+}
+
 struct RouterApp {
     engine: AudioEngine,
     updater: AutoUpdater,
@@ -189,8 +204,8 @@ struct RouterApp {
     render_devices: Vec<AudioDeviceInfo>,
     console: Console,
     update_restart_triggered: bool,
-    initial_pos_applied: bool,
-    applied_scale: f32,
+    window_setup: WindowSetupStage,
+    applied_client_size: Option<(i32, i32)>,
 }
 
 impl RouterApp {
@@ -220,8 +235,8 @@ impl RouterApp {
             render_devices,
             console: Console::default(),
             update_restart_triggered: false,
-            initial_pos_applied: false,
-            applied_scale: 0.0,
+            window_setup: WindowSetupStage::Initial,
+            applied_client_size: None,
         }
     }
 
@@ -757,14 +772,40 @@ impl RouterApp {
 
 impl eframe::App for RouterApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let scale = ctx.pixels_per_point().max(0.5);
-        if !self.initial_pos_applied {
-            self.initial_pos_applied = true;
-            self.applied_scale = scale;
-            configure_borderless_top_right_window(ctx, frame);
-        } else if (scale - self.applied_scale).abs() > 0.01 {
-            self.applied_scale = scale;
-            apply_rounded_window_region(frame, scale);
+        match self.window_setup {
+            WindowSetupStage::Initial => {
+                // Frame 0 runs while the window is still hidden; eframe will call
+                // `window.set_visible(true)` right after this frame, which causes winit to
+                // rewrite GWL_STYLE. Clip the region now so first show has no dark border,
+                // then apply WS_POPUP on the very next frame after `set_visible(true)`.
+                self.applied_client_size = apply_panel_window_region(frame);
+                self.window_setup = WindowSetupStage::StyleAndNudge;
+                ctx.request_repaint();
+            }
+            WindowSetupStage::StyleAndNudge => {
+                // Frame 1: winit's `set_visible(true)` has completed. Convert to true WS_POPUP,
+                // position at primary monitor top-right, and nudge width +1px so `SwapBuffers()`
+                // on this frame forces even legacy Windows 10 WGL drivers to reset origin to (0,0).
+                configure_borderless_top_right_window(ctx, frame, 1);
+                self.applied_client_size = apply_panel_window_region(frame);
+                self.window_setup = WindowSetupStage::Finalize;
+                ctx.request_repaint();
+            }
+            WindowSetupStage::Finalize => {
+                // Frame 2: Restore exact width after the nudged `SwapBuffers()` and lock region.
+                configure_borderless_top_right_window(ctx, frame, 0);
+                self.applied_client_size = apply_panel_window_region(frame);
+                self.window_setup = WindowSetupStage::Ready;
+            }
+            WindowSetupStage::Ready => {
+                if ensure_borderless_popup_style(frame) {
+                    self.applied_client_size = apply_panel_window_region(frame);
+                } else if let Some(cur_size) = current_client_size(frame) {
+                    if self.applied_client_size != Some(cur_size) {
+                        self.applied_client_size = apply_panel_window_region(frame);
+                    }
+                }
+            }
         }
 
         let status = self.engine.status();
@@ -815,7 +856,7 @@ impl eframe::App for RouterApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.12, 0.12, 0.13, 1.0]
+        [0.24, 0.22, 0.20, 1.0]
     }
 }
 
@@ -864,120 +905,232 @@ fn initial_top_right_pos() -> Option<Pos2> {
     None
 }
 
-/// Applies a pixel-accurate Win32 rounded rectangle clipping region (`SetWindowRgn`) matching the
-/// metal rack panel outline (`2..456, 5..97`, corner radius ~10px) without requiring DWM WGL
-/// transparency (which shifts OpenGL surfaces downward by titlebar height on Windows 10).
-fn apply_rounded_window_region(frame: &eframe::Frame, scale: f32) {
+#[cfg(windows)]
+fn frame_hwnd(frame: &eframe::Frame) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+
+    let handle = frame.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(win_handle) => Some(HWND(win_handle.hwnd.get() as _)),
+        _ => None,
+    }
+}
+
+fn current_client_size(frame: &eframe::Frame) -> Option<(i32, i32)> {
     #[cfg(windows)]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-        if let Ok(handle) = frame.window_handle() {
-            if let RawWindowHandle::Win32(win_handle) = handle.as_raw() {
-                let hwnd = HWND(win_handle.hwnd.get() as _);
-                let l = (2.0 * scale).round() as i32;
-                let t = (5.0 * scale).round() as i32;
-                let r = (457.0 * scale).round() as i32;
-                let b = (98.0 * scale).round() as i32;
-                let diam = (20.0 * scale).round() as i32;
-                unsafe {
-                    let rgn = CreateRoundRectRgn(l, t, r, b, diam, diam);
-                    if !rgn.is_invalid() {
-                        // Windows owns `rgn` once SetWindowRgn succeeds; do not DeleteObject it.
-                        let _ = SetWindowRgn(hwnd, rgn, true);
-                    }
+        let hwnd = frame_hwnd(frame)?;
+        let mut rect = RECT::default();
+        unsafe {
+            if GetClientRect(hwnd, &mut rect).is_ok() {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
                 }
             }
         }
+        None
     }
     #[cfg(not(windows))]
-    let _ = (frame, scale);
+    {
+        let _ = frame;
+        None
+    }
+}
+
+/// Ensures the HWND keeps true `WS_POPUP` borderless styles (returns `true` if style was repaired).
+fn ensure_borderless_popup_style(frame: &eframe::Frame) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_BORDER,
+            WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE,
+            WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+        };
+
+        let Some(hwnd) = frame_hwnd(frame) else {
+            return false;
+        };
+
+        unsafe {
+            let old_style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let new_style = (old_style
+                & !(WS_CAPTION.0 | WS_BORDER.0 | WS_THICKFRAME.0 | WS_SYSMENU.0))
+                | WS_POPUP.0
+                | WS_CLIPSIBLINGS.0
+                | WS_VISIBLE.0;
+
+            let old_ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let new_ex =
+                (old_ex & !(WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0)) | WS_EX_APPWINDOW.0;
+
+            if old_style != new_style || old_ex != new_ex {
+                SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
+                SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = frame;
+        false
+    }
+}
+
+/// Applies a pixel-exact Win32 clipping region (`ExtCreateRegion` + `SetWindowRgn`) matching the
+/// actual opaque silhouette of all four metal panel sprites fitted to the current `GetClientRect`.
+/// Eliminates all outer dark background / corner halos without enabling WGL DWM transparency.
+fn apply_panel_window_region(frame: &eframe::Frame) -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{
+            DeleteObject, ExtCreateRegion, SetWindowRgn, RDH_RECTANGLES, RGNDATA, RGNDATAHEADER,
+        };
+
+        let hwnd = frame_hwnd(frame)?;
+        let (client_w, client_h) = current_client_size(frame)?;
+        let rects = panel_region_rects(client_w, client_h);
+        if rects.is_empty() {
+            return None;
+        }
+
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        for &[l, t, r, b] in &rects {
+            min_x = min_x.min(l);
+            min_y = min_y.min(t);
+            max_x = max_x.max(r);
+            max_y = max_y.max(b);
+        }
+
+        let header = RGNDATAHEADER {
+            dwSize: std::mem::size_of::<RGNDATAHEADER>() as u32,
+            iType: RDH_RECTANGLES,
+            nCount: rects.len() as u32,
+            nRgnSize: (rects.len() * std::mem::size_of::<RECT>()) as u32,
+            rcBound: RECT {
+                left: min_x,
+                top: min_y,
+                right: max_x,
+                bottom: max_y,
+            },
+        };
+
+        // Pack RGNDATAHEADER followed by RECT entries into a 4-byte-aligned buffer.
+        let header_words = std::mem::size_of::<RGNDATAHEADER>() / std::mem::size_of::<u32>();
+        let rect_words = std::mem::size_of::<RECT>() / std::mem::size_of::<u32>();
+        let mut buf = vec![0u32; header_words + rects.len() * rect_words];
+
+        unsafe {
+            std::ptr::write(buf.as_mut_ptr() as *mut RGNDATAHEADER, header);
+            let rect_dst = buf.as_mut_ptr().add(header_words) as *mut RECT;
+            for (i, &[left, top, right, bottom]) in rects.iter().enumerate() {
+                std::ptr::write(
+                    rect_dst.add(i),
+                    RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                );
+            }
+
+            let byte_len = (buf.len() * std::mem::size_of::<u32>()) as u32;
+            let rgn = ExtCreateRegion(None, byte_len, buf.as_ptr() as *const RGNDATA);
+            if !rgn.is_invalid() {
+                // Windows takes ownership of `rgn` when SetWindowRgn succeeds (nonzero).
+                if SetWindowRgn(hwnd, rgn, true) == 0 {
+                    let _ = DeleteObject(rgn);
+                } else {
+                    return Some((client_w, client_h));
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = frame;
+        None
+    }
 }
 
 /// Converts the undecorated main window to a true Win32 `WS_POPUP` borderless window (zero
-/// `WS_CAPTION` / DWM non-client frame offset across all Windows 10/11 OpenGL ICD drivers),
-/// forces an OpenGL surface resize so WGL origin resets to `(0, 0)`, applies `SetWindowRgn` for
-/// crisp rounded corners, and places the panel at the primary monitor's top-right corner.
-fn configure_borderless_top_right_window(ctx: &egui::Context, frame: &eframe::Frame) {
+/// `WS_CAPTION` / DWM non-client frame offset across all Windows 10/11 OpenGL ICD drivers) and
+/// places the panel at the primary monitor's top-right corner in physical pixels.
+/// `width_nudge_px` is set to `1` on Frame 1 and `0` on Frame 2 so a full `SwapBuffers()` occurs
+/// between sizes, forcing legacy WGL drivers to reallocate and re-anchor their backbuffer.
+fn configure_borderless_top_right_window(
+    ctx: &egui::Context,
+    frame: &eframe::Frame,
+    width_nudge_px: i32,
+) {
     #[cfg(windows)]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Foundation::POINT;
         use windows::Win32::Graphics::Gdi::{
             GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, WS_BORDER, WS_CAPTION,
-            WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_POPUP,
-            WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+            SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
         };
 
-        if let Ok(handle) = frame.window_handle() {
-            if let RawWindowHandle::Win32(win_handle) = handle.as_raw() {
-                let hwnd = HWND(win_handle.hwnd.get() as _);
-                let scale = ctx.pixels_per_point().max(0.5);
+        let _ = ensure_borderless_popup_style(frame);
 
-                unsafe {
-                    // Strip WS_CAPTION/WS_BORDER/WS_THICKFRAME so WGL OpenGL origin is strictly (0,0).
-                    let old_style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                    let new_style = (old_style
-                        & !(WS_CAPTION.0 | WS_BORDER.0 | WS_THICKFRAME.0 | WS_SYSMENU.0))
-                        | WS_POPUP.0
-                        | WS_CLIPSIBLINGS.0
-                        | WS_VISIBLE.0;
-                    SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
+        if let Some(hwnd) = frame_hwnd(frame) {
+            let scale = ctx.pixels_per_point().max(0.5);
+            let w_phys = (COMPACT_SIZE[0] * scale).round() as i32 + width_nudge_px;
+            let h_phys = (COMPACT_SIZE[1] * scale).round() as i32;
+            let margin_phys = (SCREEN_EDGE_MARGIN * scale).round() as i32;
 
-                    let old_ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                    let new_ex =
-                        (old_ex & !(WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0)) | WS_EX_APPWINDOW.0;
-                    SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
-
-                    let w_phys = (COMPACT_SIZE[0] * scale).round() as i32;
-                    let h_phys = (COMPACT_SIZE[1] * scale).round() as i32;
-                    let margin_phys = (SCREEN_EDGE_MARGIN * scale).round() as i32;
-
-                    let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-                    let mut info = MONITORINFO {
-                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                        ..Default::default()
-                    };
-                    if GetMonitorInfoW(hmon, &mut info).as_bool() {
-                        let work = info.rcWork;
-                        let x_phys = (work.right - w_phys - margin_phys).max(work.left);
-                        let y_phys = work.top + margin_phys;
-                        // Nudge width +1 then back to exact width so Windows emits WM_SIZE and
-                        // glutin recreates/resizes the WGL surface with zero caption offset.
-                        let _ = SetWindowPos(
-                            hwnd,
-                            None,
-                            x_phys,
-                            y_phys,
-                            w_phys + 1,
-                            h_phys,
-                            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                        let _ = SetWindowPos(
-                            hwnd,
-                            None,
-                            x_phys,
-                            y_phys,
-                            w_phys,
-                            h_phys,
-                            SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                        apply_rounded_window_region(frame, scale);
-                        return;
-                    }
+            unsafe {
+                let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                    let work = info.rcWork;
+                    let x_phys = (work.right - w_phys - margin_phys).max(work.left);
+                    let y_phys = work.top + margin_phys;
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        x_phys,
+                        y_phys,
+                        w_phys,
+                        h_phys,
+                        SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    return;
                 }
             }
         }
     }
 
     #[cfg(not(windows))]
-    let _ = frame;
+    let _ = (frame, width_nudge_px);
 
     if let Some(work) = primary_monitor_work_area_logical(ctx) {
         let pos = top_right_panel_pos(work);

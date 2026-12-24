@@ -2,6 +2,7 @@ use eframe::egui::{
     self, pos2, vec2, ColorImage, CursorIcon, Id, Rect, Sense, TextureHandle, TextureOptions,
     ViewportCommand, WidgetInfo, WidgetType,
 };
+use std::sync::OnceLock;
 
 pub const COMPACT_SIZE: [f32; 2] = [459.0, 103.0];
 
@@ -196,6 +197,115 @@ fn fit_panel_rect(avail: Rect) -> Rect {
     Rect::from_center_size(avail.center(), vec2(fit_w, fit_h))
 }
 
+struct PanelSilhouette {
+    width: usize,
+    height: usize,
+    /// Minimum alpha at each `(x, y)` across all four embedded panel sprites.
+    min_alpha: Vec<u8>,
+}
+
+impl PanelSilhouette {
+    fn shared() -> &'static Self {
+        static SILHOUETTE: OnceLock<PanelSilhouette> = OnceLock::new();
+        SILHOUETTE.get_or_init(|| {
+            let sprites = [
+                PANEL_PHONE_NORMAL_PNG,
+                PANEL_PHONE_PRESSED_PNG,
+                PANEL_MIC_NORMAL_PNG,
+                PANEL_MIC_PRESSED_PNG,
+            ];
+            let mut decoded = sprites.iter().map(|bytes| {
+                decode_png_to_color_image(bytes).expect("embedded panel sprite PNG must decode")
+            });
+            let first = decoded.next().expect("at least one panel sprite");
+            let width = first.size[0];
+            let height = first.size[1];
+            let mut min_alpha: Vec<u8> = first.pixels.iter().map(|c| c.a()).collect();
+            for img in decoded {
+                debug_assert_eq!(img.size, [width, height]);
+                for (dst, px) in min_alpha.iter_mut().zip(img.pixels.iter()) {
+                    *dst = (*dst).min(px.a());
+                }
+            }
+            Self {
+                width,
+                height,
+                min_alpha,
+            }
+        })
+    }
+
+    fn alpha_at(&self, x: isize, y: isize) -> f32 {
+        if x < 0 || y < 0 || x >= self.width as isize || y >= self.height as isize {
+            return 0.0;
+        }
+        self.min_alpha[y as usize * self.width + x as usize] as f32
+    }
+
+    /// Bilinearly samples the common alpha mask so high-DPI window regions stay smoothly curved.
+    fn sample_alpha(&self, u: f32, v: f32) -> f32 {
+        let x0 = u.floor() as isize;
+        let y0 = v.floor() as isize;
+        let fx = u - x0 as f32;
+        let fy = v - y0 as f32;
+
+        let a00 = self.alpha_at(x0, y0);
+        let a10 = self.alpha_at(x0 + 1, y0);
+        let a01 = self.alpha_at(x0, y0 + 1);
+        let a11 = self.alpha_at(x0 + 1, y0 + 1);
+
+        let top = a00 + (a10 - a00) * fx;
+        let bot = a01 + (a11 - a01) * fx;
+        top + (bot - top) * fy
+    }
+}
+
+/// Computes merged horizontal pixel rectangles `(left, top, right, bottom)` matching the exact
+/// opaque contour of all four metal panel sprites fitted into a physical client rect
+/// `(client_w, client_h)`. Used with Win32 `ExtCreateRegion` + `SetWindowRgn` so transparent
+/// outer margins and rounded corners are clipped away cleanly with zero dark halo.
+pub fn panel_region_rects(client_w: i32, client_h: i32) -> Vec<[i32; 4]> {
+    if client_w <= 0 || client_h <= 0 {
+        return Vec::new();
+    }
+
+    let mask = PanelSilhouette::shared();
+    let avail = Rect::from_min_size(pos2(0.0, 0.0), vec2(client_w as f32, client_h as f32));
+    let panel = fit_panel_rect(avail);
+    let fit_w = panel.width().max(1.0);
+    let fit_h = panel.height().max(1.0);
+    let sprite_w = mask.width as f32;
+    let sprite_h = mask.height as f32;
+    const ALPHA_THRESHOLD: f32 = 220.0;
+
+    let mut rects: Vec<[i32; 4]> = Vec::new();
+    for py in 0..client_h {
+        let v = ((py as f32 + 0.5) - panel.top()) / fit_h * sprite_h - 0.5;
+        let mut x_start = None;
+        let mut x_end = 0;
+        for px in 0..client_w {
+            let u = ((px as f32 + 0.5) - panel.left()) / fit_w * sprite_w - 0.5;
+            if mask.sample_alpha(u, v) >= ALPHA_THRESHOLD {
+                if x_start.is_none() {
+                    x_start = Some(px);
+                }
+                x_end = px + 1;
+            }
+        }
+        if let Some(left) = x_start {
+            let right = x_end;
+            if let Some(last) = rects.last_mut() {
+                if last[0] == left && last[2] == right && last[3] == py {
+                    last[3] = py + 1;
+                    continue;
+                }
+            }
+            rects.push([left, py, right, py + 1]);
+        }
+    }
+    rects
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +411,25 @@ mod tests {
         assert!(close_act.close_app);
         assert!(!close_act.toggle_settings);
         assert_eq!(close_act.set_broadcast, None);
+    }
+
+    #[test]
+    fn panel_region_rects_clip_transparent_outer_margins_at_100_and_150_dpi() {
+        let rects_100 = panel_region_rects(459, 103);
+        assert!(!rects_100.is_empty());
+        let top = rects_100.first().unwrap()[1];
+        let bottom = rects_100.last().unwrap()[3];
+        assert!(top >= 5 && top <= 7, "unexpected top bound: {top}");
+        assert!(bottom >= 95 && bottom <= 97, "unexpected bottom bound: {bottom}");
+        // Rounded top corner must be narrower than the middle body.
+        let top_width = rects_100.first().unwrap()[2] - rects_100.first().unwrap()[0];
+        let mid_rect = rects_100.iter().find(|r| r[1] <= 50 && r[3] > 50).unwrap();
+        let mid_width = mid_rect[2] - mid_rect[0];
+        assert!(top_width < mid_width, "top row should be narrower than body");
+
+        let rects_150 = panel_region_rects(689, 155);
+        assert!(!rects_150.is_empty());
+        assert!(rects_150.first().unwrap()[1] >= 7);
+        assert!(rects_150.last().unwrap()[3] <= 148);
     }
 }
