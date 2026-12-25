@@ -23,17 +23,27 @@ const SETTINGS_WIDTH: f32 = 480.0;
 const SETTINGS_INITIAL_HEIGHT: f32 = 380.0;
 const SCREEN_EDGE_MARGIN: f32 = 16.0;
 
-// Refined Studio Obsidian Palette (strictly valid opaque / unmultiplied colors)
-const BG_CANVAS: Color32 = Color32::from_rgb(16, 18, 24);
-const BG_SURFACE: Color32 = Color32::from_rgb(24, 28, 37);
-const BG_CONTROL: Color32 = Color32::from_rgb(33, 39, 52);
-const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(44, 52, 68);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(46, 53, 68);
-const BORDER_STRONG: Color32 = Color32::from_rgb(72, 83, 106);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(148, 163, 184);
+// Vintage Brushed Metal Rack Palette (matched to panel_*.png hardware sprites)
+const BG_CANVAS: Color32 = Color32::from_rgb(58, 56, 53);
+const BG_SURFACE: Color32 = Color32::from_rgb(42, 40, 38);
+const BG_WELL: Color32 = Color32::from_rgb(28, 26, 24);
+const BG_CONTROL: Color32 = Color32::from_rgb(72, 68, 63);
+const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(90, 85, 78);
+const BG_CONTROL_ACTIVE: Color32 = Color32::from_rgb(56, 52, 48);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(92, 85, 76);
+const BORDER_STRONG: Color32 = Color32::from_rgb(144, 132, 117);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 229, 216);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(174, 165, 150);
+const TEXT_ENGRAVED: Color32 = Color32::from_rgb(28, 25, 22);
 
-const ACCENT_BLUE: Color32 = Color32::from_rgb(47, 107, 255);
+const ACCENT_BRASS: Color32 = Color32::from_rgb(206, 144, 68);
+const ACCENT_LED_RED: Color32 = Color32::from_rgb(232, 74, 46);
+const ACCENT_LED_AMBER: Color32 = Color32::from_rgb(246, 186, 86);
+const ACCENT_LED_OK: Color32 = Color32::from_rgb(132, 198, 108);
+const BTN_PEWTER_FACE: Color32 = Color32::from_rgb(184, 170, 148);
+const BTN_PEWTER_HOVER: Color32 = Color32::from_rgb(202, 188, 166);
+const BTN_PEWTER_PRESSED: Color32 = Color32::from_rgb(154, 141, 121);
+const BTN_PEWTER_RIM: Color32 = Color32::from_rgb(106, 86, 65);
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 fn load_app_icon() -> Result<egui::IconData, String> {
@@ -121,49 +131,49 @@ fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_SURFACE;
-    visuals.extreme_bg_color = Color32::from_rgb(12, 14, 20);
+    visuals.extreme_bg_color = BG_WELL;
     visuals.faint_bg_color = BG_SURFACE;
     visuals.popup_shadow = egui::Shadow {
-        offset: [0, 8],
-        blur: 20,
+        offset: [0, 6],
+        blur: 16,
         spread: 0,
-        color: Color32::from_black_alpha(150),
+        color: Color32::from_black_alpha(175),
     };
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.window_corner_radius = CornerRadius::same(6);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
 
     visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
     visuals.widgets.noninteractive.weak_bg_fill = BG_SURFACE;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_SECONDARY);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(5);
 
     visuals.widgets.inactive.bg_fill = BG_CONTROL;
     visuals.widgets.inactive.weak_bg_fill = BG_CONTROL;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
 
     visuals.widgets.hovered.bg_fill = BG_CONTROL_HOVER;
     visuals.widgets.hovered.weak_bg_fill = BG_CONTROL_HOVER;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(248, 242, 232));
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
 
-    visuals.widgets.active.bg_fill = Color32::from_rgb(48, 56, 74);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(48, 56, 74);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.bg_fill = BG_CONTROL_ACTIVE;
+    visuals.widgets.active.weak_bg_fill = BG_CONTROL_ACTIVE;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BRASS);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.active.corner_radius = CornerRadius::same(5);
 
     visuals.widgets.open.bg_fill = BG_CONTROL_HOVER;
     visuals.widgets.open.weak_bg_fill = BG_CONTROL_HOVER;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.open.corner_radius = CornerRadius::same(8);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT_BRASS);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.open.corner_radius = CornerRadius::same(5);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(47, 107, 255, 70);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(206, 144, 68, 72);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BRASS);
 
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals.clone();
@@ -297,19 +307,27 @@ impl RouterApp {
     ) -> f32 {
         let start_y = ui.cursor().top();
 
-        // Header
+        // Header (vintage metal nameplate + status pilot jewel)
         ui.horizontal(|ui| {
+            paint_pilot_led(ui, status);
             ui.label(
                 RichText::new("장치 설정")
                     .size(16.0)
                     .strong()
                     .color(TEXT_PRIMARY),
             );
-            ui.label(
-                RichText::new(format!("v{CURRENT_VERSION}"))
-                    .size(11.5)
-                    .color(TEXT_SECONDARY),
-            );
+            egui::Frame::NONE
+                .fill(BG_WELL)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("v{CURRENT_VERSION}"))
+                            .size(10.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
@@ -317,8 +335,8 @@ impl RouterApp {
                             RichText::new("새로고침").size(12.0).color(TEXT_PRIMARY),
                         )
                         .fill(BG_CONTROL)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .corner_radius(CornerRadius::same(7)),
+                        .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                        .corner_radius(CornerRadius::same(5)),
                     )
                     .clicked()
                 {
@@ -352,109 +370,104 @@ impl RouterApp {
         let device_group = &mut draft.devices;
         let map = &mut draft.channel_map;
 
-        // Card 1: Audio Patch Panel
-        egui::Frame::NONE
-            .fill(BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                const LABEL_WIDTH: f32 = 82.0;
-                const COLUMN_GAP: f32 = 8.0;
-                let combo_w = ((ui.available_width() - LABEL_WIDTH - 2.0 * COLUMN_GAP) / 2.0)
-                    .floor()
-                    .max(120.0);
-                egui::Grid::new("patch_panel")
-                    .num_columns(3)
-                    .min_col_width(0.0)
-                    .min_row_height(30.0)
-                    .spacing([COLUMN_GAP, 6.0])
-                    .show(ui, |ui| {
-                        settings_cell(ui, LABEL_WIDTH, "", TEXT_SECONDARY);
-                        settings_cell(ui, combo_w, "입력", TEXT_SECONDARY);
-                        settings_cell(ui, combo_w, "출력", TEXT_SECONDARY);
-                        ui.end_row();
+        // Card 1: Audio Patch Panel (recessed metal rack bay)
+        settings_card(ui, |ui| {
+            const LABEL_WIDTH: f32 = 82.0;
+            const COLUMN_GAP: f32 = 8.0;
+            let combo_w = ((ui.available_width() - LABEL_WIDTH - 2.0 * COLUMN_GAP) / 2.0)
+                .floor()
+                .max(120.0);
+            egui::Grid::new("patch_panel")
+                .num_columns(3)
+                .min_col_width(0.0)
+                .min_row_height(30.0)
+                .spacing([COLUMN_GAP, 6.0])
+                .show(ui, |ui| {
+                    settings_cell(ui, LABEL_WIDTH, "", TEXT_SECONDARY);
+                    settings_cell(ui, combo_w, "입력", TEXT_SECONDARY);
+                    settings_cell(ui, combo_w, "출력", TEXT_SECONDARY);
+                    ui.end_row();
 
-                        settings_cell(ui, LABEL_WIDTH, "작가 헤드셋", TEXT_PRIMARY);
-                        if let Some(writer) = &mut draft.writer_devices {
-                            device_combo(
-                                ui,
-                                "writer_capture",
-                                &mut writer.capture,
-                                cap_list,
-                                None,
-                                combo_w,
-                            );
-                            device_combo(
-                                ui,
-                                "writer_render",
-                                &mut writer.render,
-                                ren_list,
-                                None,
-                                combo_w,
-                            );
-                        } else {
-                            settings_cell(ui, combo_w, "오디오카드 공용", TEXT_SECONDARY);
-                            settings_cell(ui, combo_w, "오디오카드 공용", TEXT_SECONDARY);
-                        }
-                        ui.end_row();
-
-                        settings_cell(ui, LABEL_WIDTH, "방송 믹서", TEXT_PRIMARY);
-                        let mixer_input_changed = device_combo(
-                            ui,
-                            "scap_combo",
-                            &mut device_group.scarlett_capture,
-                            cap_list,
-                            expected_sr,
-                            combo_w,
-                        );
-                        let mixer_output_changed = device_combo(
-                            ui,
-                            "sren_combo",
-                            &mut device_group.scarlett_render,
-                            ren_list,
-                            expected_sr,
-                            combo_w,
-                        );
-                        ui.end_row();
-
-                        let in_count = selected_channel_count(
-                            &device_group.scarlett_capture,
-                            cap_list,
-                            DeviceRole::ScarlettCapture,
-                        );
-                        let out_count = selected_channel_count(
-                            &device_group.scarlett_render,
-                            ren_list,
-                            DeviceRole::ScarlettRender,
-                        );
-                        if mixer_input_changed && map.mixer_in_ch >= in_count {
-                            map.mixer_in_ch = 0;
-                        }
-                        if mixer_output_changed && map.mixer_out_ch >= out_count {
-                            map.mixer_out_ch = 0;
-                        }
-
-                        settings_cell(ui, LABEL_WIDTH, "카카오톡", TEXT_PRIMARY);
+                    settings_cell(ui, LABEL_WIDTH, "작가 헤드셋", TEXT_PRIMARY);
+                    if let Some(writer) = &mut draft.writer_devices {
                         device_combo(
                             ui,
-                            "vcap_combo",
-                            &mut device_group.virtual_capture,
+                            "writer_capture",
+                            &mut writer.capture,
                             cap_list,
-                            expected_sr,
+                            None,
                             combo_w,
                         );
                         device_combo(
                             ui,
-                            "vren_combo",
-                            &mut device_group.virtual_render,
+                            "writer_render",
+                            &mut writer.render,
                             ren_list,
-                            expected_sr,
+                            None,
                             combo_w,
                         );
-                        ui.end_row();
-                    });
-            });
+                    } else {
+                        settings_cell(ui, combo_w, "오디오카드 공용", TEXT_SECONDARY);
+                        settings_cell(ui, combo_w, "오디오카드 공용", TEXT_SECONDARY);
+                    }
+                    ui.end_row();
+
+                    settings_cell(ui, LABEL_WIDTH, "방송 믹서", TEXT_PRIMARY);
+                    let mixer_input_changed = device_combo(
+                        ui,
+                        "scap_combo",
+                        &mut device_group.scarlett_capture,
+                        cap_list,
+                        expected_sr,
+                        combo_w,
+                    );
+                    let mixer_output_changed = device_combo(
+                        ui,
+                        "sren_combo",
+                        &mut device_group.scarlett_render,
+                        ren_list,
+                        expected_sr,
+                        combo_w,
+                    );
+                    ui.end_row();
+
+                    let in_count = selected_channel_count(
+                        &device_group.scarlett_capture,
+                        cap_list,
+                        DeviceRole::ScarlettCapture,
+                    );
+                    let out_count = selected_channel_count(
+                        &device_group.scarlett_render,
+                        ren_list,
+                        DeviceRole::ScarlettRender,
+                    );
+                    if mixer_input_changed && map.mixer_in_ch >= in_count {
+                        map.mixer_in_ch = 0;
+                    }
+                    if mixer_output_changed && map.mixer_out_ch >= out_count {
+                        map.mixer_out_ch = 0;
+                    }
+
+                    settings_cell(ui, LABEL_WIDTH, "카카오톡", TEXT_PRIMARY);
+                    device_combo(
+                        ui,
+                        "vcap_combo",
+                        &mut device_group.virtual_capture,
+                        cap_list,
+                        expected_sr,
+                        combo_w,
+                    );
+                    device_combo(
+                        ui,
+                        "vren_combo",
+                        &mut device_group.virtual_render,
+                        ren_list,
+                        expected_sr,
+                        combo_w,
+                    );
+                    ui.end_row();
+                });
+        });
 
         ui.add_space(8.0);
 
@@ -529,8 +542,8 @@ impl RouterApp {
                                     RichText::new("지금 확인").size(11.5).color(TEXT_PRIMARY),
                                 )
                                 .fill(BG_CONTROL)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .corner_radius(CornerRadius::same(6)),
+                                .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                                .corner_radius(CornerRadius::same(5)),
                             )
                             .clicked()
                         {
@@ -548,7 +561,7 @@ impl RouterApp {
                     }
                     UpdateState::UpToDate => Some((
                         format!("최신 버전입니다 (v{CURRENT_VERSION})"),
-                        Color32::from_rgb(74, 222, 128),
+                        ACCENT_LED_OK,
                     )),
                     UpdateState::Downloading {
                         version,
@@ -561,19 +574,19 @@ impl RouterApp {
                             .unwrap_or_default();
                         Some((
                             format!("{version} 다운로드 중{pct}..."),
-                            Color32::from_rgb(147, 197, 253),
+                            ACCENT_LED_AMBER,
                         ))
                     }
                     UpdateState::ReadyToRestart { version, .. } => Some((
                         format!("{version} 설치 준비 완료 (자동 재실행)"),
-                        Color32::from_rgb(74, 222, 128),
+                        ACCENT_LED_OK,
                     )),
                     UpdateState::AuthRequired => Some((
                         "릴리즈 저장소에 접근할 수 없습니다".to_string(),
-                        Color32::from_rgb(250, 204, 21),
+                        ACCENT_LED_AMBER,
                     )),
                     UpdateState::Failed(msg) => {
-                        Some((msg.clone(), Color32::from_rgb(252, 165, 165)))
+                        Some((msg.clone(), Color32::from_rgb(248, 168, 152)))
                     }
                 };
                 if let Some((txt, col)) = status_line {
@@ -583,13 +596,13 @@ impl RouterApp {
             });
         });
 
-        // Audio Engine Error Card (dynamically grows popup height when visible)
+        // Audio Engine Error Card (warm crimson vintage fault plate)
         if let EngineStatus::Error { error, .. } = status {
             ui.add_space(8.0);
             egui::Frame::NONE
-                .fill(Color32::from_rgb(46, 20, 24))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(138, 42, 48)))
-                .corner_radius(CornerRadius::same(10))
+                .fill(Color32::from_rgb(56, 26, 23))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(154, 60, 48)))
+                .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -597,7 +610,7 @@ impl RouterApp {
                         egui::Label::new(
                             RichText::new(format!("{error}"))
                                 .size(11.5)
-                                .color(Color32::from_rgb(252, 165, 165)),
+                                .color(Color32::from_rgb(248, 178, 162)),
                         )
                         .wrap(),
                     );
@@ -607,11 +620,11 @@ impl RouterApp {
                             egui::Button::new(
                                 RichText::new("재연결 시도")
                                     .size(11.5)
-                                    .color(Color32::WHITE),
+                                    .color(TEXT_PRIMARY),
                             )
-                            .fill(Color32::from_rgb(92, 34, 40))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(168, 56, 64)))
-                            .corner_radius(CornerRadius::same(6)),
+                            .fill(Color32::from_rgb(112, 42, 34))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(184, 78, 62)))
+                            .corner_radius(CornerRadius::same(5)),
                         )
                         .clicked()
                     {
@@ -626,7 +639,7 @@ impl RouterApp {
                 egui::Label::new(
                     RichText::new(msg)
                         .size(11.5)
-                        .color(Color32::from_rgb(252, 165, 165)),
+                        .color(Color32::from_rgb(248, 178, 162)),
                 )
                 .wrap(),
             );
@@ -637,21 +650,66 @@ impl RouterApp {
 
     fn render_settings_footer(&mut self, ui: &mut egui::Ui) -> bool {
         let save_w = ui.available_width();
-        let save_btn = egui::Button::new(
-            RichText::new("적용 및 저장")
-                .size(14.0)
-                .strong()
-                .color(Color32::WHITE),
-        )
-        .fill(ACCENT_BLUE)
-        .stroke(Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(147, 197, 253, 85),
-        ))
-        .corner_radius(CornerRadius::same(10))
-        .min_size(Vec2::new(save_w, 40.0));
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(save_w, 40.0), egui::Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-        if ui.add(save_btn).clicked() {
+        // Tactile brushed pewter hardware button echoing the main panel's circular "설정" button.
+        let is_down = resp.is_pointer_button_down_on();
+        let face_color = if is_down {
+            BTN_PEWTER_PRESSED
+        } else if resp.hovered() {
+            BTN_PEWTER_HOVER
+        } else {
+            BTN_PEWTER_FACE
+        };
+        let painter = ui.painter();
+        let outer_rect = rect;
+        painter.rect_filled(outer_rect, CornerRadius::same(7), BTN_PEWTER_RIM);
+        let inner_rect = outer_rect.shrink(2.0);
+        painter.rect_filled(inner_rect, CornerRadius::same(5), face_color);
+
+        // Metallic top sheen & bottom bevel inside the push-button face.
+        let top_sheen = if is_down {
+            Color32::from_rgba_unmultiplied(30, 26, 22, 85)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 248, 236, 110)
+        };
+        let bot_shadow = if is_down {
+            Color32::from_rgba_unmultiplied(255, 248, 236, 55)
+        } else {
+            Color32::from_rgba_unmultiplied(46, 38, 28, 110)
+        };
+        painter.line_segment(
+            [
+                Pos2::new(inner_rect.left() + 4.0, inner_rect.top() + 1.0),
+                Pos2::new(inner_rect.right() - 4.0, inner_rect.top() + 1.0),
+            ],
+            Stroke::new(1.2_f32, top_sheen),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(inner_rect.left() + 4.0, inner_rect.bottom() - 1.0),
+                Pos2::new(inner_rect.right() - 4.0, inner_rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.2_f32, bot_shadow),
+        );
+        painter.rect_stroke(
+            outer_rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, Color32::from_rgb(36, 31, 26)),
+            egui::StrokeKind::Inside,
+        );
+
+        let text_offset = if is_down { 1.0 } else { 0.0 };
+        painter.text(
+            inner_rect.center() + Vec2::new(0.0, text_offset),
+            egui::Align2::CENTER_CENTER,
+            "적용 및 저장",
+            egui::FontId::proportional(14.0),
+            TEXT_ENGRAVED,
+        );
+
+        if resp.clicked() {
             match self.engine.apply_config(self.draft_config.clone()) {
                 Ok(()) => match config_io::save_config(&self.config_path, &self.draft_config) {
                     Ok(()) => {
@@ -703,17 +761,19 @@ impl RouterApp {
                 should_close = true;
             }
 
+            paint_rack_faceplate(popup_ctx);
+
             let footer_resp = egui::TopBottomPanel::bottom("settings_popup_footer")
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(
                     egui::Frame::NONE
-                        .fill(BG_CANVAS)
+                        .fill(Color32::TRANSPARENT)
                         .inner_margin(Margin {
-                            left: 14,
-                            right: 14,
+                            left: 18,
+                            right: 18,
                             top: 8,
-                            bottom: 14,
+                            bottom: 16,
                         }),
                 )
                 .show(popup_ctx, |ui| {
@@ -725,11 +785,11 @@ impl RouterApp {
             let body_h = egui::CentralPanel::default()
                 .frame(
                     egui::Frame::NONE
-                        .fill(BG_CANVAS)
+                        .fill(Color32::TRANSPARENT)
                         .inner_margin(Margin {
-                            left: 14,
-                            right: 14,
-                            top: 14,
+                            left: 18,
+                            right: 18,
+                            top: 16,
                             bottom: 6,
                         }),
                 )
@@ -746,7 +806,7 @@ impl RouterApp {
             let max_h = work_area
                 .map(|a| (a.height() - 60.0).max(400.0))
                 .unwrap_or(920.0);
-            let desired_h = (body_h + footer_resp.response.rect.height() + 26.0)
+            let desired_h = (body_h + footer_resp.response.rect.height() + 28.0)
                 .ceil()
                 .clamp(280.0, max_h);
 
@@ -1208,28 +1268,186 @@ fn monitor_work_area_logical(ctx: &egui::Context) -> Option<egui::Rect> {
         .map(|m| egui::Rect::from_min_size(Pos2::ZERO, m))
 }
 
+/// Paints a brushed vintage gunmetal rack faceplate with beveled rim and corner screws behind
+/// the settings window contents so it harmonizes with the main metal switch console.
+fn paint_rack_faceplate(ctx: &egui::Context) {
+    let rect = ctx.screen_rect();
+    let painter = ctx.layer_painter(egui::LayerId::background());
+
+    // Base weathered gunmetal plate
+    painter.rect_filled(rect, CornerRadius::ZERO, BG_CANVAS);
+
+    // Subtle horizontal brushed-steel striations
+    let mut y = rect.top() + 2.0;
+    let mut idx = 0usize;
+    while y < rect.bottom() - 2.0 {
+        let color = if idx % 2 == 0 {
+            Color32::from_rgba_unmultiplied(255, 246, 232, 5)
+        } else {
+            Color32::from_rgba_unmultiplied(12, 10, 8, 9)
+        };
+        painter.line_segment(
+            [Pos2::new(rect.left() + 2.0, y), Pos2::new(rect.right() - 2.0, y)],
+            Stroke::new(1.0_f32, color),
+        );
+        y += 3.0;
+        idx += 1;
+    }
+
+    // Outer metallic bevel (warm highlight top/left, deep iron shadow bottom/right)
+    let inset = rect.shrink(1.0);
+    painter.line_segment(
+        [inset.left_top(), inset.right_top()],
+        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(198, 188, 173, 75)),
+    );
+    painter.line_segment(
+        [inset.left_top(), inset.left_bottom()],
+        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(186, 176, 162, 55)),
+    );
+    painter.line_segment(
+        [inset.left_bottom(), inset.right_bottom()],
+        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(18, 15, 12, 170)),
+    );
+    painter.line_segment(
+        [inset.right_top(), inset.right_bottom()],
+        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(24, 20, 16, 150)),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0_f32, Color32::from_rgb(30, 27, 24)),
+        egui::StrokeKind::Inside,
+    );
+
+    // Four vintage slotted corner screws echoing the main switch panel
+    let o = 9.0;
+    for (center, angle) in [
+        (Pos2::new(rect.left() + o, rect.top() + o), 0.72_f32),
+        (Pos2::new(rect.right() - o, rect.top() + o), -0.58_f32),
+        (Pos2::new(rect.left() + o, rect.bottom() - o), -0.45_f32),
+        (Pos2::new(rect.right() - o, rect.bottom() - o), 0.85_f32),
+    ] {
+        paint_corner_screw(&painter, center, 4.2, angle);
+    }
+}
+
+fn paint_corner_screw(painter: &egui::Painter, center: Pos2, radius: f32, angle: f32) {
+    // Dark recessed washer shadow
+    painter.circle_filled(
+        center + Vec2::new(0.6, 0.8),
+        radius + 0.6,
+        Color32::from_rgba_unmultiplied(14, 12, 10, 170),
+    );
+    // Metallic screw head
+    painter.circle_filled(center, radius, Color32::from_rgb(122, 114, 102));
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(0.8_f32, Color32::from_rgb(56, 50, 44)),
+    );
+    // Top-left metallic highlight dot
+    painter.circle_filled(
+        center + Vec2::new(-radius * 0.32, -radius * 0.32),
+        radius * 0.28,
+        Color32::from_rgba_unmultiplied(230, 222, 208, 120),
+    );
+    // Slotted groove
+    let dx = angle.cos() * (radius * 0.68);
+    let dy = angle.sin() * (radius * 0.68);
+    painter.line_segment(
+        [
+            Pos2::new(center.x - dx, center.y - dy),
+            Pos2::new(center.x + dx, center.y + dy),
+        ],
+        Stroke::new(1.1_f32, Color32::from_rgb(38, 34, 30)),
+    );
+}
+
+/// Paints a small vintage glass jewel pilot lamp reflecting current audio engine status.
+fn paint_pilot_led(ui: &mut egui::Ui, status: &EngineStatus) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), egui::Sense::hover());
+    let center = rect.center();
+    let painter = ui.painter();
+
+    let (body_col, glow_col) = match status {
+        EngineStatus::Running { .. } => (
+            ACCENT_LED_OK,
+            Color32::from_rgba_unmultiplied(132, 198, 108, 52),
+        ),
+        EngineStatus::Starting => (
+            ACCENT_LED_AMBER,
+            Color32::from_rgba_unmultiplied(246, 186, 86, 62),
+        ),
+        EngineStatus::Error { .. } => (
+            ACCENT_LED_RED,
+            Color32::from_rgba_unmultiplied(232, 74, 46, 75),
+        ),
+        EngineStatus::Stopped => (
+            Color32::from_rgb(96, 44, 38),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 0),
+        ),
+    };
+
+    if glow_col.a() > 0 {
+        painter.circle_filled(center, 7.5, glow_col);
+    }
+    // Dark brass bezel ring
+    painter.circle_filled(center, 5.8, Color32::from_rgb(46, 38, 30));
+    painter.circle_stroke(
+        center,
+        5.8,
+        Stroke::new(0.8_f32, Color32::from_rgb(138, 122, 104)),
+    );
+    // Colored glass jewel
+    painter.circle_filled(center, 4.1, body_col);
+    // Specular glass highlight
+    painter.circle_filled(
+        center + Vec2::new(-1.3, -1.3),
+        1.4,
+        Color32::from_rgba_unmultiplied(255, 250, 238, 185),
+    );
+}
+
 fn settings_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE
+    let resp = egui::Frame::NONE
         .fill(BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 8))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add_contents(ui);
         });
+
+    // Subtle inset groove highlight along bottom & dark shadow along top to feel recessed in metal.
+    let r = resp.response.rect;
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            Pos2::new(r.left() + 4.0, r.top() + 1.0),
+            Pos2::new(r.right() - 4.0, r.top() + 1.0),
+        ],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(12, 10, 8, 120)),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(r.left() + 4.0, r.bottom() - 0.5),
+            Pos2::new(r.right() - 4.0, r.bottom() - 0.5),
+        ],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(186, 174, 158, 45)),
+    );
 }
 
-/// Sleek segmented pill buttons for 2..=4 channel cards (like Scarlett 2i2), or ComboBox for 5+ channels.
+/// Sleek segmented metallic channel selector for 2..=4 channel cards (like Scarlett 2i2), or ComboBox for 5+ channels.
 fn channel_selector(ui: &mut egui::Ui, id: &str, ch_idx: &mut usize, total_channels: usize) {
     let count = total_channels.max(1);
     if count == 1 && *ch_idx == 0 {
         ui.label("Ch 1");
     } else if count <= 4 {
         egui::Frame::NONE
-            .fill(Color32::from_rgb(15, 18, 24))
+            .fill(BG_WELL)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::same(2))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1237,21 +1455,26 @@ fn channel_selector(ui: &mut egui::Ui, id: &str, ch_idx: &mut usize, total_chann
                     for idx in 0..count {
                         let selected = *ch_idx == idx;
                         let btn = egui::Button::new(
-                            RichText::new(format!("Ch {}", idx + 1)).size(11.5).color(
-                                if selected {
-                                    Color32::WHITE
+                            RichText::new(format!("Ch {}", idx + 1))
+                                .size(11.5)
+                                .strong()
+                                .color(if selected {
+                                    TEXT_ENGRAVED
                                 } else {
                                     TEXT_SECONDARY
-                                },
-                            ),
+                                }),
                         )
                         .fill(if selected {
-                            ACCENT_BLUE
+                            ACCENT_BRASS
                         } else {
                             Color32::TRANSPARENT
                         })
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(6))
+                        .stroke(if selected {
+                            Stroke::new(1.0_f32, Color32::from_rgb(232, 182, 114))
+                        } else {
+                            Stroke::NONE
+                        })
+                        .corner_radius(CornerRadius::same(4))
                         .min_size(Vec2::new(42.0, 22.0));
 
                         if ui.add(btn).clicked() {
