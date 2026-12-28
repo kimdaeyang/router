@@ -210,6 +210,7 @@ struct RouterApp {
     settings_work_area: Option<egui::Rect>,
     settings_initial_pos: Option<Pos2>,
     settings_feedback: Option<String>,
+    last_audio_error: Option<String>,
     capture_devices: Vec<AudioDeviceInfo>,
     render_devices: Vec<AudioDeviceInfo>,
     console: Console,
@@ -241,6 +242,7 @@ impl RouterApp {
             settings_work_area: None,
             settings_initial_pos: None,
             settings_feedback: None,
+            last_audio_error: None,
             capture_devices,
             render_devices,
             console: Console::default(),
@@ -596,8 +598,9 @@ impl RouterApp {
             });
         });
 
-        // Audio Engine Error Card (warm crimson vintage fault plate)
-        if let EngineStatus::Error { error, .. } = status {
+        // Audio Engine Error Card (keep visible while retrying so layout never flickers/shakes)
+        let is_retrying = matches!(status, EngineStatus::Starting);
+        if let Some(error_text) = self.last_audio_error.as_deref() {
             ui.add_space(8.0);
             egui::Frame::NONE
                 .fill(Color32::from_rgb(56, 26, 23))
@@ -608,17 +611,23 @@ impl RouterApp {
                     ui.set_width(ui.available_width());
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("{error}"))
+                            RichText::new(error_text)
                                 .size(11.5)
                                 .color(Color32::from_rgb(248, 178, 162)),
                         )
                         .wrap(),
                     );
                     ui.add_space(4.0);
+                    let btn_label = if is_retrying {
+                        "연결 확인 중..."
+                    } else {
+                        "재연결 시도"
+                    };
                     if ui
-                        .add(
+                        .add_enabled(
+                            !is_retrying,
                             egui::Button::new(
-                                RichText::new("재연결 시도")
+                                RichText::new(btn_label)
                                     .size(11.5)
                                     .color(TEXT_PRIMARY),
                             )
@@ -810,16 +819,30 @@ impl RouterApp {
                 .ceil()
                 .clamp(280.0, max_h);
 
-            if (desired_h - self.settings_height).abs() > 2.0 {
+            if (desired_h - self.settings_height).abs() > 4.0 {
                 self.settings_height = desired_h;
                 popup_ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
                     SETTINGS_WIDTH,
                     desired_h,
                 )));
-                if let Some(area) = work_area {
-                    let pos = centered_popup_pos(area, SETTINGS_WIDTH, desired_h);
-                    self.settings_initial_pos = Some(pos);
-                    popup_ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+                // Only nudge position if the resized popup would overflow the monitor work area.
+                if let (Some(area), Some(outer)) = (
+                    work_area,
+                    popup_ctx.input(|i| i.viewport().outer_rect),
+                ) {
+                    let titlebar_h = (outer.height()
+                        - popup_ctx
+                            .input(|i| i.viewport().inner_rect)
+                            .map(|r| r.height())
+                            .unwrap_or(outer.height()))
+                    .max(0.0);
+                    let new_bottom = outer.top() + desired_h + titlebar_h;
+                    if new_bottom > area.bottom() {
+                        let clamped_y = (area.bottom() - desired_h - titlebar_h).max(area.top());
+                        let pos = Pos2::new(outer.left().round(), clamped_y.round());
+                        self.settings_initial_pos = Some(pos);
+                        popup_ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+                    }
                 }
             }
         });
@@ -869,6 +892,15 @@ impl eframe::App for RouterApp {
         }
 
         let status = self.engine.status();
+        match &status {
+            EngineStatus::Error { error, .. } => {
+                self.last_audio_error = Some(error.to_string());
+            }
+            EngineStatus::Running(_) | EngineStatus::Stopped => {
+                self.last_audio_error = None;
+            }
+            EngineStatus::Starting => {}
+        }
         let update_state = self.updater.state();
 
         // Automatically apply downloaded update when safely off-air (never interrupt live broadcast).
@@ -1281,7 +1313,7 @@ fn paint_rack_faceplate(ctx: &egui::Context) {
     let mut y = rect.top() + 2.0;
     let mut idx = 0usize;
     while y < rect.bottom() - 2.0 {
-        let color = if idx % 2 == 0 {
+        let color = if idx.is_multiple_of(2) {
             Color32::from_rgba_unmultiplied(255, 246, 232, 5)
         } else {
             Color32::from_rgba_unmultiplied(12, 10, 8, 9)

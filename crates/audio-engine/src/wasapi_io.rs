@@ -1350,7 +1350,15 @@ fn supervisor_loop(
         if desired_running && active_session.is_none() {
             if let Some(when) = next_retry_at {
                 if Instant::now() >= when {
-                    set_status(&status, EngineStatus::Starting);
+                    // Only show `Starting` when not already in an Error retry loop, so UI
+                    // never flickers between Error -> Starting -> Error every auto_retry_ms.
+                    let already_in_error = status
+                        .read()
+                        .map(|g| matches!(*g, EngineStatus::Error { .. }))
+                        .unwrap_or(false);
+                    if !already_in_error {
+                        set_status(&status, EngineStatus::Starting);
+                    }
                     match start_session(
                         &enumerator,
                         &config,

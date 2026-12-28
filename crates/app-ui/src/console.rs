@@ -419,8 +419,8 @@ mod tests {
         assert!(!rects_100.is_empty());
         let top = rects_100.first().unwrap()[1];
         let bottom = rects_100.last().unwrap()[3];
-        assert!(top >= 5 && top <= 7, "unexpected top bound: {top}");
-        assert!(bottom >= 95 && bottom <= 97, "unexpected bottom bound: {bottom}");
+        assert!((5..=7).contains(&top), "unexpected top bound: {top}");
+        assert!((95..=97).contains(&bottom), "unexpected bottom bound: {bottom}");
         // Rounded top corner must be narrower than the middle body.
         let top_width = rects_100.first().unwrap()[2] - rects_100.first().unwrap()[0];
         let mid_rect = rects_100.iter().find(|r| r[1] <= 50 && r[3] > 50).unwrap();
