@@ -23,12 +23,12 @@ name_contains = "CABLE-A Output"
 name_contains = "CABLE-B Input"
 
 [devices.scarlett_capture]
-# Focusrite Scarlett 2i2 Capture (Ch1: Writer Mic, Ch2: Mixer N-1)
-name_contains = "Scarlett 2i2"
+# 방송 믹서용 오디오카드 입력 (설정창에서 연결된 오디오카드 선택)
+name_contains = ""
 
 [devices.scarlett_render]
-# Focusrite Scarlett 2i2 Render (Ch1: Writer Out, Ch2: Mixer Out)
-name_contains = "Scarlett 2i2"
+# 방송 믹서용 오디오카드 출력 (설정창에서 연결된 오디오카드 선택)
+name_contains = ""
 
 [update]
 enabled = true

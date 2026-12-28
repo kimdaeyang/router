@@ -57,8 +57,8 @@ impl Default for DeviceSelection {
         Self {
             virtual_capture: DeviceMatch::by_name("CABLE-A Output"),
             virtual_render: DeviceMatch::by_name("CABLE-B Input"),
-            scarlett_capture: DeviceMatch::by_name("Scarlett 2i2"),
-            scarlett_render: DeviceMatch::by_name("Scarlett 2i2"),
+            scarlett_capture: DeviceMatch::by_name(""),
+            scarlett_render: DeviceMatch::by_name(""),
         }
     }
 }
@@ -196,9 +196,9 @@ pub enum ConfigError {
     InvalidBufferFrames(u32),
     #[error("ramp_ms {0} out of range (must be 10.0..=30.0 ms)")]
     InvalidRampMs(f32),
-    #[error("Scarlett input channels must be distinct (got {0} and {0})")]
+    #[error("공용 오디오카드 입력 채널(작가/믹서)은 서로 다른 채널을 선택해야 합니다 (현재 Ch {})", .0 + 1)]
     DuplicateInputChannel(usize),
-    #[error("Scarlett output channels must be distinct (got {0} and {0})")]
+    #[error("공용 오디오카드 출력 채널(작가/믹서)은 서로 다른 채널을 선택해야 합니다 (현재 Ch {})", .0 + 1)]
     DuplicateOutputChannel(usize),
     #[error("작가 오디오에서 마이크와 헤드셋을 모두 선택하세요.")]
     MissingWriterDevice,

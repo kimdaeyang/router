@@ -95,7 +95,7 @@ pub enum WasapiSampleFormat {
 pub enum EngineError {
     #[error("COM/WASAPI 초기화 실패: {0}")]
     ComInit(String),
-    #[error("{role} 장치를 찾을 수 없습니다 (검색 조건: '{pattern}')")]
+    #[error("{}", format_device_not_found(*.role, .pattern))]
     DeviceNotFound { role: DeviceRole, pattern: String },
     #[error("{role} ({device_name}) 샘플레이트 불일치: 필요 {expected} Hz, 현재 {actual} Hz (Windows 소리 설정에서 {expected} Hz로 맞춰주세요)")]
     SampleRateMismatch {
@@ -128,6 +128,14 @@ pub enum EngineError {
     InvalidConfig(String),
     #[error("Windows 전용 WASAPI 백엔드가 현재 플랫폼에서 지원되지 않습니다")]
     UnsupportedPlatform,
+}
+
+fn format_device_not_found(role: DeviceRole, pattern: &str) -> String {
+    if pattern.trim().is_empty() {
+        format!("{role} 장치가 선택되지 않았습니다 (설정에서 오디오 장치를 선택해 주세요)")
+    } else {
+        format!("{role} 장치를 찾을 수 없습니다 (검색 조건: '{pattern}')")
+    }
 }
 
 /// Pure format validation helper (testable without hardware).

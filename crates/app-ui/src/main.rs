@@ -379,10 +379,27 @@ impl RouterApp {
             )
             .changed()
         {
-            draft.writer_devices = separate_headset.then(|| WriterDevices {
-                capture: DeviceMatch::by_name(""),
-                render: DeviceMatch::by_name(""),
-            });
+            if separate_headset {
+                draft.writer_devices = Some(WriterDevices {
+                    capture: DeviceMatch::by_name(""),
+                    render: DeviceMatch::by_name(""),
+                });
+                // In split mode the broadcast interface only needs 1 mono in + 1 mono out;
+                // default to Ch 1 so mono (1ch) interfaces work immediately.
+                draft.channel_map.mixer_in_ch = 0;
+                draft.channel_map.mixer_out_ch = 0;
+            } else {
+                draft.writer_devices = None;
+                // In shared mode on a single interface, keep Writer (Ch 1) and Mixer (Ch 2) distinct.
+                if draft.channel_map.writer_in_ch == draft.channel_map.mixer_in_ch {
+                    draft.channel_map.writer_in_ch = 0;
+                    draft.channel_map.mixer_in_ch = 1;
+                }
+                if draft.channel_map.writer_out_ch == draft.channel_map.mixer_out_ch {
+                    draft.channel_map.writer_out_ch = 0;
+                    draft.channel_map.mixer_out_ch = 1;
+                }
+            }
         }
         ui.add_space(4.0);
 
@@ -434,7 +451,7 @@ impl RouterApp {
                     ui.end_row();
 
                     settings_cell(ui, LABEL_WIDTH, "방송 믹서", TEXT_PRIMARY);
-                    let mixer_input_changed = device_combo(
+                    let _ = device_combo(
                         ui,
                         "scap_combo",
                         &mut device_group.scarlett_capture,
@@ -442,7 +459,7 @@ impl RouterApp {
                         expected_sr,
                         combo_w,
                     );
-                    let mixer_output_changed = device_combo(
+                    let _ = device_combo(
                         ui,
                         "sren_combo",
                         &mut device_group.scarlett_render,
@@ -462,11 +479,13 @@ impl RouterApp {
                         ren_list,
                         DeviceRole::ScarlettRender,
                     );
-                    if mixer_input_changed && map.mixer_in_ch >= in_count {
-                        map.mixer_in_ch = 0;
-                    }
-                    if mixer_output_changed && map.mixer_out_ch >= out_count {
-                        map.mixer_out_ch = 0;
+                    if separate_headset {
+                        if map.mixer_in_ch >= in_count {
+                            map.mixer_in_ch = 0;
+                        }
+                        if map.mixer_out_ch >= out_count {
+                            map.mixer_out_ch = 0;
+                        }
                     }
 
                     settings_cell(ui, LABEL_WIDTH, "카카오톡", TEXT_PRIMARY);
@@ -1530,11 +1549,12 @@ fn settings_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     );
 }
 
-/// Sleek segmented metallic channel selector for 2..=4 channel cards (like Scarlett 2i2), or ComboBox for 5+ channels.
+/// Sleek segmented metallic channel selector for 1..=4 channel cards, or ComboBox for 5+ channels.
 fn channel_selector(ui: &mut egui::Ui, id: &str, ch_idx: &mut usize, total_channels: usize) {
     let count = total_channels.max(1);
-    if count == 1 && *ch_idx == 0 {
-        ui.label("Ch 1");
+    if count == 1 {
+        *ch_idx = 0;
+        ui.label(RichText::new("Ch 1 (모노)").size(12.0).color(TEXT_PRIMARY));
     } else if count <= 4 {
         egui::Frame::NONE
             .fill(BG_WELL)
