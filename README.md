@@ -32,5 +32,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p voicetalk-router
 ```
 
-## 방송 전 체크리스트
-[방송 전 리허설 체크리스트](docs/rehearsal-checklist.md)에서 장치 연결과 통화 전환을 확인하세요.
+## 문서
+- [가상 오디오 드라이버 설치 및 설정 매뉴얼](docs/virtual-driver-manual.md) — 무료 `VB-Cable` + `Hi-Fi Cable` 설치, 48000 Hz 통일, 카카오톡/라우터 연결 방법
+- [방송 전 리허설 체크리스트](docs/rehearsal-checklist.md) — 장치 연결과 통화 전환 점검
