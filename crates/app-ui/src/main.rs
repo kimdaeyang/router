@@ -45,6 +45,7 @@ const BTN_PEWTER_HOVER: Color32 = Color32::from_rgb(202, 188, 166);
 const BTN_PEWTER_PRESSED: Color32 = Color32::from_rgb(154, 141, 121);
 const BTN_PEWTER_RIM: Color32 = Color32::from_rgb(106, 86, 65);
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const VB_AUDIO_DOWNLOAD_URL: &str = "https://vb-audio.com/Cable/";
 
 fn load_app_icon() -> Result<egui::IconData, String> {
     eframe::icon_data::from_png_bytes(APP_ICON_PNG).map_err(|e| e.to_string())
@@ -344,6 +345,24 @@ impl RouterApp {
                 {
                     self.refresh_devices();
                 }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("VB-Audio ↗")
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                        )
+                        .fill(BG_WELL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(5)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("VB-Audio 가상 케이블 다운로드 페이지 열기")
+                    .clicked()
+                {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(VB_AUDIO_DOWNLOAD_URL));
+                }
             });
         });
         ui.add_space(6.0);
@@ -470,6 +489,47 @@ impl RouterApp {
                     ui.end_row();
                 });
         });
+
+        if !has_vb_cable_installed(cap_list, ren_list) {
+            ui.add_space(8.0);
+            egui::Frame::NONE
+                .fill(Color32::from_rgb(54, 42, 22))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(150, 114, 52)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("VB-Audio 가상 드라이버가 설치되어 있지 않습니다.")
+                                .size(11.5)
+                                .color(Color32::from_rgb(246, 214, 148)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("설치 페이지 ↗")
+                                            .size(11.5)
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .fill(Color32::from_rgb(108, 78, 34))
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgb(186, 140, 66),
+                                    ))
+                                    .corner_radius(CornerRadius::same(5)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                ui.ctx()
+                                    .open_url(egui::OpenUrl::new_tab(VB_AUDIO_DOWNLOAD_URL));
+                            }
+                        });
+                    });
+                });
+        }
 
         ui.add_space(8.0);
 
@@ -1607,6 +1667,17 @@ fn selected_channel_count(
         .unwrap_or(2)
 }
 
+fn has_vb_cable_installed(capture: &[AudioDeviceInfo], render: &[AudioDeviceInfo]) -> bool {
+    capture.iter().chain(render.iter()).any(|dev| {
+        let lower = dev.name.to_lowercase();
+        lower.contains("vb-audio")
+            || lower.contains("cable-a")
+            || lower.contains("cable-b")
+            || lower.contains("cable input")
+            || lower.contains("cable output")
+    })
+}
+
 fn format_device_label(dev: &AudioDeviceInfo, expected_sr: Option<u32>) -> String {
     if expected_sr.is_some_and(|rate| rate != dev.mix_sample_rate) {
         format!("{} ({}Hz!)", dev.name, dev.mix_sample_rate)
@@ -1625,5 +1696,28 @@ mod tests {
         assert_eq!(icon.width, 256);
         assert_eq!(icon.height, 256);
         assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    }
+
+    #[test]
+    fn detects_vb_audio_virtual_cable_installation() {
+        let scarlett = AudioDeviceInfo {
+            id: "1".into(),
+            name: "마이크(Scarlett 2i2 USB)".into(),
+            flow: AudioFlow::Capture,
+            mix_sample_rate: 48_000,
+            mix_channels: 2,
+            is_default: false,
+        };
+        assert!(!has_vb_cable_installed(std::slice::from_ref(&scarlett), &[]));
+
+        let vb = AudioDeviceInfo {
+            id: "2".into(),
+            name: "CABLE-A Output (VB-Audio Cable A)".into(),
+            flow: AudioFlow::Capture,
+            mix_sample_rate: 48_000,
+            mix_channels: 2,
+            is_default: false,
+        };
+        assert!(has_vb_cable_installed(&[scarlett, vb], &[]));
     }
 }
